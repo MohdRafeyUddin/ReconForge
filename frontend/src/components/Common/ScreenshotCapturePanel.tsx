@@ -6,6 +6,7 @@ const origin = API_BASE_URL.replace(/\/api\/v1\/?$/, "");
 const TERMINAL = new Set(["completed", "failed", "stopped", "interrupted"]);
 
 export interface ScreenshotItem {
+  job_id?: string;
   url?: string;
   host?: string;
   filename?: string;
@@ -143,21 +144,65 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
         await new Promise((resolve) => setTimeout(resolve, 1500));
         job = await apiCall(`/jobs/${created.id}`);
       }
-      if (String(job?.status || "") === "failed") {
-        throw new Error("Screenshot run failed");
+      // Prefer the job-scoped list, then fall back to the full project list
+      // filtered by this job, then by the requested URLs/hosts. This keeps the
+      // inline mapping working even if the job-scoped selection is unavailable.
+      let items: ScreenshotItem[] = [];
+      try {
+        const jobShots: any = await apiCall(
+          `/assets/project/${projectId}/screenshots?job_id=${encodeURIComponent(created.id)}`
+        );
+        items = (jobShots.items || []).filter(
+          (item: ScreenshotItem) => Boolean(item.image_url)
+        );
+      } catch {
+        items = [];
       }
-      const shots: any = await apiCall(
-        `/assets/project/${projectId}/screenshots?job_id=${encodeURIComponent(created.id)}`
-      ).catch(() => ({ items: [] }));
-      const items = (shots.items || []).filter(
-        (item: ScreenshotItem) => Boolean(item.image_url)
-      );
+      if (items.length === 0) {
+        try {
+          const allShots: any = await apiCall(
+            `/assets/project/${projectId}/screenshots`
+          );
+          const allItems = (allShots.items || []).filter(
+            (item: ScreenshotItem) => Boolean(item.image_url)
+          );
+          items = allItems.filter(
+            (item: ScreenshotItem) =>
+              String(item.job_id || "") === String(created.id)
+          );
+          if (items.length === 0) {
+            const wantedUrls = new Set(targets.map((u) => normalizeScreenshotUrl(u)));
+            const wantedHosts = new Set(
+              targets
+                .map((u) => {
+                  try {
+                    return new URL(u).hostname.toLowerCase();
+                  } catch {
+                    return "";
+                  }
+                })
+                .filter(Boolean)
+            );
+            items = allItems.filter((item: ScreenshotItem) => {
+              const urlMatch = wantedUrls.has(normalizeScreenshotUrl(item.url));
+              const hostMatch =
+                Boolean(item.host) &&
+                wantedHosts.has(String(item.host).toLowerCase());
+              return urlMatch || hostMatch;
+            });
+          }
+        } catch {
+          // ignore
+        }
+      }
       setResults(items);
       onCaptured?.(items);
       setStatus(
         items.length > 0
-          ? `Captured ${items.length} screenshot(s) from the first ${targets.length} URL(s). Unreachable URLs were skipped.`
-          : `No reachable URLs were captured from the first ${targets.length} URL(s) (first tried: ${targets[0]}). Dead/404 URLs are skipped.`
+          ? `Captured ${items.length} screenshot(s) from the first ${targets.length} URL(s). They are shown inline in this tab and also in the global Screenshots tab.`
+          : String(job?.status || "") === "failed"
+            ? `Screenshot run failed; no images were captured for the first ${targets.length} URL(s).`
+            : `No reachable URLs were captured from the first ${targets.length} URL(s) (first tried: ${targets[0]}). Dead/404 URLs are skipped.`
       );
     } catch (err: any) {
       setError(err?.message || "Screenshot capture failed");
@@ -174,6 +219,9 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
           <Camera className="w-4 h-4 text-cyber-accent" />
           <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-200">
             {title}
+          </span>
+          <span className="px-1.5 py-0.5 rounded border border-cyber-accent/40 bg-cyber-accent/10 text-cyber-accent text-[8px] font-bold uppercase">
+            shows inline
           </span>
           <span className="text-[10px] font-mono text-slate-500">
             {uniqueUrls.length} URL(s) in this tab
