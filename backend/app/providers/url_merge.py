@@ -112,10 +112,11 @@ def select_screenshot_targets(
 
     Roots come from HTTPX-confirmed live host URLs and are always kept (the
     historical behaviour) before the budget is spent on merged/normalised
-    URLs. Candidates are ranked with :func:`get_url_priority` so parameterised
-    and API-like endpoints are captured before generic pages. ``max_urls``
-    bounds the whole list and ``max_per_host_extras`` stops a single noisy
-    host from consuming every remaining slot.
+    URLs. All roots are retained even when there are more roots than
+    ``max_urls``; the cap applies to prioritized extras. Candidates are ranked
+    with :func:`get_url_priority` so parameterised and API-like endpoints are
+    captured before generic pages. ``max_per_host_extras`` stops a single
+    noisy host from consuming every remaining slot.
     """
     try:
         max_urls = max(1, int(max_urls))
@@ -130,9 +131,11 @@ def select_screenshot_targets(
     seen: Set[str] = set()
     extras_per_host: Dict[str, int] = {}
 
-    def add(url: str) -> bool:
+    def add(url: str, enforce_cap: bool = True) -> bool:
         url = (url or "").strip()
-        if not url or len(targets) >= max_urls:
+        if not url:
+            return False
+        if enforce_cap and len(targets) >= max_urls:
             return False
         key = _screenshot_url_key(url)
         if not key or key in seen:
@@ -141,8 +144,10 @@ def select_screenshot_targets(
         targets.append(url)
         return True
 
+    # Never drop a live host root because of the screenshot budget; the cap
+    # applies to the prioritized extras added below.
     for url in live_urls or []:
-        add(url)
+        add(url, enforce_cap=False)
 
     ranked = sorted(
         (u.strip() for u in (candidate_urls or []) if u and u.strip()),
@@ -164,6 +169,80 @@ def select_screenshot_targets(
             extras_per_host[host] = extras_per_host.get(host, 0) + 1
 
     return targets
+
+
+def _screenshot_path_key(url: str) -> str:
+    """Host + path key used to keep only a few variants per page."""
+    try:
+        parsed = urlparse(url)
+        scheme = (parsed.scheme or "http").lower()
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+        if port and not (
+            (scheme == "https" and port == 443)
+            or (scheme == "http" and port == 80)
+        ):
+            host = f"{host}:{port}"
+        return f"{scheme}://{host}{parsed.path or '/'}"
+    except Exception:
+        return url
+
+
+def select_targeted_screenshot_urls(
+    urls: Optional[List[str]] = None,
+    max_urls: int = 200,
+    max_per_path: int = 2,
+) -> List[str]:
+    """Selects bounded, path-deduped targets for on-demand screenshots.
+
+    Historical inventories often contain hundreds of near-identical query
+    variants for the same page (e.g. fuzz payloads). Screenshotting each one
+    wastes the time cap while producing identical images. Static assets are
+    skipped, URLs are priority-ranked, and at most ``max_per_path`` variants
+    are kept per host+path.
+    """
+    try:
+        max_urls = max(1, int(max_urls))
+    except (TypeError, ValueError):
+        max_urls = 200
+    try:
+        max_per_path = max(1, int(max_per_path))
+    except (TypeError, ValueError):
+        max_per_path = 2
+
+    ranked = sorted(
+        (
+            u.strip()
+            for u in (urls or [])
+            if u and u.strip().startswith(("http://", "https://"))
+        ),
+        key=lambda u: (get_url_priority(u), len(u), u),
+    )
+
+    selected: List[str] = []
+    seen_urls: Set[str] = set()
+    path_counts: Dict[str, int] = {}
+
+    for url in ranked:
+        if len(selected) >= max_urls:
+            break
+        try:
+            ext = os.path.splitext(urlparse(url).path.lower())[1]
+        except Exception:
+            ext = ""
+        if ext in SCREENSHOT_SKIP_EXTENSIONS:
+            continue
+        key = _screenshot_url_key(url)
+        if not key or key in seen_urls:
+            continue
+        path_key = _screenshot_path_key(url)
+        if path_counts.get(path_key, 0) >= max_per_path:
+            continue
+        seen_urls.add(key)
+        path_counts[path_key] = path_counts.get(path_key, 0) + 1
+        selected.append(url)
+
+    return selected
 
 
 def merge_urls(

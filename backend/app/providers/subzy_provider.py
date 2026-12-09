@@ -2,7 +2,7 @@
 ===============
 Checks resolved subdomains for subdomain takeover vulnerabilities using subzy.
 
-Pipeline position:  … → DNSx → **Subzy** → Naabu → HTTPX → …
+Pipeline position:  … → DNSx → **Subzy** → HTTPX → …
 
 Responsibilities:
 - Accepts a flat list of resolved subdomain strings (output of DnsxProvider).

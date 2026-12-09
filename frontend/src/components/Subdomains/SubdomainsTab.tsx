@@ -11,6 +11,7 @@ interface SubdomainAsset {
   first_seen?: string | null;
   last_seen?: string | null;
   discovered_by: string;
+  metadata?: Record<string, any>;
 }
 
 interface SubdomainsTabProps {
@@ -218,7 +219,11 @@ export const SubdomainsTab: React.FC<SubdomainsTabProps> = ({ subdomains }) => {
                     <td className="p-4 font-bold text-slate-200 font-mono">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <a
-                          href={`https://${asset.domain}`}
+                          href={
+                            asset.metadata?.url && /^https?:\/\//i.test(String(asset.metadata.url))
+                              ? String(asset.metadata.url)
+                              : `https://${asset.domain}`
+                          }
                           target="_blank"
                           rel="noopener noreferrer"
                           className="hover:text-cyber-accent hover:underline transition-colors"

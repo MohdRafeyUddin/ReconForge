@@ -26,7 +26,7 @@ go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest
 # HTTPX (Live Host Probing)
 go install github.com/projectdiscovery/httpx/cmd/httpx@latest
 
-# Naabu (Port Discovery)
+# Naabu (Targeted Port Scans)
 go install github.com/projectdiscovery/naabu/v2/cmd/naabu@latest
 
 # Nuclei (Vulnerability Scanning)

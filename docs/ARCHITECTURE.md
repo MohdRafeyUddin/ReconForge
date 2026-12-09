@@ -54,20 +54,19 @@ ReconForge uses a structured, sequential pipeline with gating boundaries. The fl
 ReconForge executes automated workflows in distinct sequential passes. Stage gating ensures that dead or unresolvable targets are filtered out early:
 
 ```
-[Phase 1: Discovery] -> [Phase 2: DNSx Gating] -> [Phase 3: Naabu Port Gating] -> [Phase 4: HTTPX Web Probing]
+[Phase 1: Discovery] -> [Phase 2: DNSx Gating] -> [Phase 3: HTTPX Web Probing]
+                                                                   |
+  +----------------------------------------------------------------+
+  v
+[Phase 4: GAU / Crawlers] -> [Phase 5: Uro normalization] -> [Phase 6: GF Classifier] -> [Phase 7: Vulnerability (Nuclei/Dalfox)]
                                                                                         |
   +-------------------------------------------------------------------------------------+
   v
-[Phase 5: GAU / Crawlers] -> [Phase 6: Uro normalization] -> [Phase 7: GF Classifier] -> [Phase 8: Vulnerability (Nuclei/Dalfox)]
-                                                                                        |
-  +-------------------------------------------------------------------------------------+
-  v
-[Phase 9: Post-Processing Risk Engine]
+[Phase 8: Post-Processing Risk Engine]
 ```
 
 ### Explicit Dead-Host Gating Logic
 *   **DNSx resolver pass**: Compares input count (`hosts_in`) to successfully resolved count (`hosts_resolved`). Subdomains with no DNS resolution (`hosts_dead`) are gated and excluded from downstream execution.
-*   **Naabu port-scanner pass**: Excludes subdomains with closed ports (`hosts_no_ports`).
 *   **HTTPX live-probing pass**: Excludes dead HTTP services. If no live targets remain (`hosts_live == 0`), a `PipelineHalted` event is generated, skipping all downstream steps (Katana, GAU, SubJS, GoWitness, GF, Nuclei, Dalfox, etc.) and updating dashboard cards to show `"Skipped — no live hosts"`.
 
 ---
@@ -83,8 +82,8 @@ ReconForge executes automated workflows in distinct sequential passes. Stage gat
 ### 2. Resolution & Filtering
 *   **DNSx**: Resolves CNAME, A, and AAAA records, deduplicating wildcards.
 *   **Subzy**: Scans active subdomains for vulnerable DNS configurations (e.g. CNAME takeovers).
-*   **Naabu**: Scans for common open ports (e.g., HTTP, database, admin panel ports).
 *   **HTTPX**: Performs web probing, extracting status codes, page titles, and web servers.
+*   **Naabu** (on-demand): Runs only in targeted port-scan runs against selected hosts; it is not part of the automated pipeline.
 
 ### 3. Crawling & Spidering
 *   **Katana**: Fast web crawling and automatic form extraction.

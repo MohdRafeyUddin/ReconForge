@@ -9,6 +9,8 @@ import { Globe, Server, Radio, ShieldAlert, Play, Pause, Square, RotateCcw, Refr
 import { ResponsiveContainer, Tooltip, PieChart, Pie, Cell } from "recharts";
 import { apiCall } from "../../services/api";
 import { HighlightText, ExactMatchBadge, getExactMatchFields } from "../Common/HighlightText";
+import { PhaseTree } from "../Pipeline/PhaseTree";
+import { derivePhaseTree, phaseLabel, resumePhaseFromCheckpoint } from "../../constants/pipelinePhases";
 
 interface DashboardStats {
   total_assets: number;
@@ -126,6 +128,9 @@ interface OverviewDashboardProps {
   pipelineHalted?: { reason: string; message: string } | null;
   providerSkippedReasons?: Record<string, string>;
   onOpenSettings?: () => void;
+  onResumeFromPhase?: (jobId: string) => void;
+  phaseStates?: Record<string, string>;
+  resumePhase?: string | null;
 }
 
 const COLORS = ["#3B82F6", "#06B6D4", "#10B981", "#F59E0B", "#EF4444"];
@@ -155,6 +160,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   pipelineHalted = null,
   providerSkippedReasons = {},
   onOpenSettings,
+  onResumeFromPhase,
+  phaseStates = {},
+  resumePhase = null,
 }) => {
   const [selectedProvider, setSelectedProvider] = useState("Unified Discovery");
   const [providers, setProviders] = useState<string[]>(FALLBACK_PROVIDERS);
@@ -243,7 +251,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     // 3. Fallback based on current phase
     const PROVIDER_ORDER = [
       "subfinder", "assetfinder", "chaos", "amass",
-      "dnsx", "subzy", "naabu", "httpx", "katana", "uro", "gf",
+      "dnsx", "subzy", "httpx", "katana", "uro", "gf",
       "nuclei_host", "nuclei_endpoint", "nuclei"
     ];
     
@@ -454,13 +462,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     chaos: assets.filter((a) => (a.sources || []).some((s) => s.toLowerCase() === "chaos") || a.discovered_by?.toLowerCase() === "chaos").length,
   };
 
-  const totalOpenPortFindings = assets.reduce(
-    (total, asset) => total + (asset.open_ports?.length ?? 0),
-    0
-  );
-  const hostsWithOpenPorts = assets.filter(
-    (asset) => (asset.open_ports?.length ?? 0) > 0
-  ).length;
 
   // URL counts are URL-type assets, kept separate from host counts.
   const totalUrlsDiscovered = assets.filter(
@@ -594,7 +595,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     { label: "Amass", tool: "amass", color: "#10B981" },
     { label: "DNSx", tool: "dnsx", color: "#22D3EE" },
     { label: "Subzy", tool: "subzy", color: "#EC4899" },
-    { label: "Naabu", tool: "naabu", color: "#F43F5E" },
     { label: "HTTPX", tool: "httpx", color: "#8B5CF6" },
     { label: "Katana", tool: "katana", color: "#06B6D4" },
     { label: "Uro",             tool: "uro",             color: "#10B981" },
@@ -611,8 +611,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       rawCount = stats.dnsx_resolved ?? 0;
     } else if (p.tool === "subzy") {
       rawCount = (stats.subzy_vulnerable ?? 0) + (stats.subzy_not_vulnerable ?? 0) + (stats.subzy_unknown ?? 0);
-    } else if (p.tool === "naabu") {
-      rawCount = totalOpenPortFindings;
     } else if (p.tool === "httpx") {
       rawCount = derivedLiveHosts;
     } else if (p.tool === "katana") {
@@ -681,7 +679,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         <div className="bg-cyber-danger/10 border border-cyber-danger/30 rounded-xl p-4 flex items-center space-x-3 text-cyber-danger glass animate-pulse">
           <span className="text-xl">⚠</span>
           <div className="text-xs font-mono font-bold leading-relaxed">
-            No live hosts found — scan stopped early. Nothing to crawl or scan. Check Naabu/HTTPX raw output in the logs panel if this seems unexpected.
+            No live hosts found — scan stopped early. Nothing to crawl or scan. Check HTTPX raw output in the logs panel if this seems unexpected.
           </div>
         </div>
       )}
@@ -906,7 +904,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               ["amass",       "Amass"],
               ["dnsx",        "DNSx"],
               ["subzy",       "Subzy"],
-              ["naabu",       "Naabu"],
               ["httpx",       "HTTPX"],
               ["katana",      "Katana"],
               ["uro",            "Uro"],
@@ -924,8 +921,20 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         </div>
       </div>
 
+      {/* Checkpoint phase tree (structure of the resumable pipeline) */}
+      {Object.keys(phaseStates).length > 0 && (
+        <div className="bg-dark-card border border-dark-border rounded-xl p-4 glass animate-fadeIn">
+          <PhaseTree
+            compact
+            phases={derivePhaseTree(phaseStates, resumePhase)}
+            resumePhase={resumePhase}
+            title="Checkpoint Phase Tree"
+          />
+        </div>
+      )}
+
       {/* Upper stats row */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         <StatCard
           title="Total Domains/Assets"
           value={derivedTotalAssets > 0 ? derivedTotalAssets : "-"}
@@ -949,14 +958,6 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           icon={<Radio className="w-6 h-6 animate-pulse" />}
           colorClass="text-cyber-success"
           glowClass="glow-cyan"
-        />
-        <StatCard
-          title="Exposed Open Ports"
-          value={totalOpenPortFindings > 0 ? totalOpenPortFindings : "-"}
-          subtext={`${hostsWithOpenPorts} hosts | ${stats.open_ports_count} unique ports`}
-          icon={<ShieldAlert className="w-6 h-6" />}
-          colorClass="text-cyber-danger"
-          glowClass="glow-blue"
         />
         <StatCard
           title="Crawled URLs"
@@ -1350,7 +1351,22 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   <span>Stop</span>
                 </button>
               </div>
-              
+
+              {activeJob &&
+                ["failed", "stopped", "interrupted"].includes(activeJob.status) &&
+                activeJob.checkpoint?.resumable && (
+                  <button
+                    onClick={() => onResumeFromPhase?.(activeJob.id)}
+                    className="w-full flex items-center justify-center space-x-1.5 bg-cyber-success/20 border border-cyber-success/40 hover:bg-cyber-success/30 text-cyber-success py-2 rounded text-xs font-bold uppercase tracking-wider transition-all cursor-pointer"
+                    title="Resume this scan from its last saved checkpoint"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>
+                      Resume from {phaseLabel(resumePhaseFromCheckpoint(activeJob.checkpoint))}
+                    </span>
+                  </button>
+                )}
+
               <button
                 onClick={onResetScan}
                 disabled={assets.length === 0 && (!activeJob || !["completed", "failed", "stopped"].includes(activeJob.status))}

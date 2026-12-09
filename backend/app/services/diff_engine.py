@@ -187,16 +187,14 @@ def get_executed_phases(job: Optional[Dict[str, Any]]) -> Set[str]:
     if "takeover" in logs or "subzy" in logs or "takeover_crosscheck" in phases:
         phases.add("takeover_crosscheck")
 
-    # If no logs provided and no explicit phases, assume standard pipeline executed subdomain_discovery and port_scanning
+    # If no logs provided and no explicit phases, assume the standard pipeline
+    # executed subdomain_discovery and web_probing.
     if not explicit_phases and not logs_list and not phases:
         phases.add("subdomain_discovery")
-        phases.add("port_scanning")
         phases.add("web_probing")
     elif not explicit_phases:
         if "skipping passive discovery" not in logs:
             phases.add("subdomain_discovery")
-        if "skipping naabu" not in logs and ("naabu" in logs or "port scan" in logs or job.get("scan_mode") != "fast_no_ports"):
-            phases.add("port_scanning")
         if "httpx" in logs or "web probing" in logs:
             phases.add("web_probing")
         if "katana" in logs or "gau" in logs or "uro" in logs:

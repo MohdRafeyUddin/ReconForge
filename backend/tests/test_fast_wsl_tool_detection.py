@@ -97,7 +97,7 @@ def test_single_call_resolution_uses_one_wsl_invocation_and_allowlist_binaries()
         assert len(captured_commands) == 1, f"Expected 1 WSL invocation, got {len(captured_commands)}"
         wsl_cmd = captured_commands[0]
 
-        # 2. Assert: Command is an argument list using wsl -e bash -lc 'for t in ...; do echo "$t=$(command -v $t)"; done'
+        # 2. Assert: Command is an argument list using wsl -e bash -lc
         assert isinstance(wsl_cmd, list)
         assert wsl_cmd[0] == "wsl"
         assert wsl_cmd[1] == "-e"
@@ -107,7 +107,9 @@ def test_single_call_resolution_uses_one_wsl_invocation_and_allowlist_binaries()
         # 3. Assert: Tool names in script come strictly from registry allowlist
         bash_script = wsl_cmd[4]
         assert "for t in " in bash_script
-        assert 'echo "$t=$(command -v $t)"' in bash_script
+        assert 'p=$(command -v "$t")' in bash_script
+        assert 'echo "$t=$p"' in bash_script
+        assert "cloud_enum)" in bash_script
         tool_names_str = bash_script.split("for t in ")[1].split(";")[0]
         tools_in_script = tool_names_str.strip().split()
         assert len(tools_in_script) >= len(ALLOWED_BINARIES)

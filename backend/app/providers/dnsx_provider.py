@@ -2,7 +2,7 @@
 ==============
 Resolves subdomains discovered by the passive enumeration phase using dnsx.
 
-Pipeline position:  Passive Discovery → Merge → Deduplicate → **DNSx** → Subzy → Naabu → …
+Pipeline position:  Passive Discovery → Merge → Deduplicate → **DNSx** → Subzy → HTTPX → …
 
 Responsibilities:
 - Accepts a flat list of subdomain strings.

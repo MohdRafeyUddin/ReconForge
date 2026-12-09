@@ -1,7 +1,7 @@
 """Internal Katana provider for web crawling and endpoint discovery.
 
 Katana is executed internally as part of the Unified Discovery pipeline
-after Naabu. It crawls only LIVE hosts (using their probed HTTP/HTTPS URLs).
+after HTTPX. It crawls only LIVE hosts (using their probed HTTP/HTTPS URLs).
 """
 
 import asyncio

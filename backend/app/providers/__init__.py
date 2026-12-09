@@ -2,9 +2,9 @@
 # ReconForge Provider Registry
 # ---------------------------------------------------------------------------
 # Only providers listed in PROVIDERS are exposed to the frontend scan launcher.
-# Internal pipeline providers (DNSx, Subzy, Naabu, HTTPX, Katana, Uro, GF,
-# Nuclei) are called exclusively by UnifiedDiscoveryProvider and must NOT be
-# added to this dict.
+# Internal pipeline providers (DNSx, Subzy, HTTPX, Katana, Uro, GF, Nuclei)
+# are called exclusively by UnifiedDiscoveryProvider and must NOT be added to
+# this dict.
 # ---------------------------------------------------------------------------
 
 from app.providers.cert_provider import CertTransparencyProvider

@@ -279,6 +279,7 @@ async def delete_project(project_id: str):
         "run_assets",
         "scan_runs",
         "scan_diffs",
+        "scan_checkpoints",
         "system_locks",
     )
     deleted_counts = {}

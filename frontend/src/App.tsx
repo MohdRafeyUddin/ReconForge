@@ -122,6 +122,8 @@ interface ScanState {
   completedProviders: Set<string>;
   activeJobObject: any | null;
   lastCompletedJobObject: any | null;
+  phaseStates: Record<string, string>;
+  resumePhase: string | null;
   providerStatus: Record<string, string>;
   lastWsEventTime: number;
 }
@@ -135,7 +137,6 @@ const initialScanState: ScanState = {
     discovery: "PENDING",
     dnsx: "PENDING",
     subzy: "PENDING",
-    naabu: "PENDING",
     httpx: "PENDING",
     katana: "PENDING",
     uro: "PENDING",
@@ -170,6 +171,8 @@ const initialScanState: ScanState = {
   providerSkippedReasons: {},
   completedProviders: new Set<string>(),
   activeJobObject: null,
+  phaseStates: {},
+  resumePhase: null,
   providerStatus: {
     subfinder: "PENDING",
     assetfinder: "PENDING",
@@ -177,7 +180,6 @@ const initialScanState: ScanState = {
     chaos: "PENDING",
     dnsx: "PENDING",
     subzy: "PENDING",
-    naabu: "PENDING",
     httpx: "PENDING",
     katana: "PENDING",
     uro: "PENDING",
@@ -202,7 +204,7 @@ const transitionToStage = (
   currentStage: string;
   stages: Record<string, string>;
 } => {
-  const PIPELINE_ORDER = ["discovery", "dnsx", "subzy", "naabu", "httpx", "katana", "uro", "gf", "nuclei_host", "nuclei_endpoint", "nuclei"];
+  const PIPELINE_ORDER = ["discovery", "dnsx", "subzy", "httpx", "katana", "uro", "gf", "nuclei_host", "nuclei_endpoint", "nuclei"];
   const targetIdx = PIPELINE_ORDER.indexOf(newStage.toLowerCase());
   
   if (targetIdx === -1) {
@@ -341,6 +343,9 @@ const MainDashboard: React.FC = () => {
   };
 
   const [scanState, setScanState] = useState<ScanState>(initialScanState);
+  // Incremented when a stopped/failed run is resumed so the WebSocket effect
+  // reconnects even though the job id did not change.
+  const [wsResumeNonce, setWsResumeNonce] = useState(0);
 
   const [isInMemoryDb, setIsInMemoryDb] = useState(false);
 
@@ -875,7 +880,14 @@ const MainDashboard: React.FC = () => {
         (r.ipv6 || []).forEach((ip) => uniqueDnsxIps.add(ip));
       });
 
-      const activeJobFromServer = jobsList.find((j: any) => ["running", "pending", "paused", "stopped"].includes(j.status)) ||
+      const activeNowJob = jobsList.find((j: any) => ["running", "pending", "paused"].includes(j.status));
+      const resumableJobFromServer = jobsList.find(
+        (j: any) => ["failed", "interrupted", "stopped"].includes(j.status) && j.checkpoint?.resumable
+      );
+      const stoppedJob = jobsList.find((j: any) => j.status === "stopped");
+      const activeJobFromServer = activeNowJob ||
+        resumableJobFromServer ||
+        stoppedJob ||
         [...jobsList].sort((a: any, b: any) => new Date(b.started_at || 0).getTime() - new Date(a.started_at || 0).getTime())[0] ||
         null;
 
@@ -916,7 +928,7 @@ const MainDashboard: React.FC = () => {
         if (!isWsActive && activeJobFromServer) {
           if (activeJobFromServer.status === "completed") {
             nextCurrentStage = "completed";
-            const PIPELINE_ORDER = ["discovery", "dnsx", "subzy", "naabu", "httpx", "katana", "uro", "gf", "nuclei_host", "nuclei_endpoint", "nuclei"];
+            const PIPELINE_ORDER = ["discovery", "dnsx", "subzy", "httpx", "katana", "uro", "gf", "nuclei_host", "nuclei_endpoint", "nuclei"];
             PIPELINE_ORDER.forEach((stage) => {
               if (isNewPath && ["discovery", "dnsx", "subzy"].includes(stage)) {
                 nextStages[stage] = "SKIPPED";
@@ -937,7 +949,7 @@ const MainDashboard: React.FC = () => {
             }
           } else if (activeJobFromServer.status === "failed") {
             nextCurrentStage = "failed";
-            const PIPELINE_ORDER = ["discovery", "dnsx", "subzy", "naabu", "httpx", "katana", "uro", "gf", "nuclei_host", "nuclei_endpoint", "nuclei"];
+            const PIPELINE_ORDER = ["discovery", "dnsx", "subzy", "httpx", "katana", "uro", "gf", "nuclei_host", "nuclei_endpoint", "nuclei"];
             const jobPhase = (activeJobFromServer.current_phase || "waiting").toLowerCase();
             const currentIdx = PIPELINE_ORDER.indexOf(jobPhase);
             PIPELINE_ORDER.forEach((stage, idx) => {
@@ -976,7 +988,7 @@ const MainDashboard: React.FC = () => {
             nextStages = transition.stages;
             nextCurrentStage = transition.currentStage;
             
-            const PIPELINE_ORDER = ["discovery", "dnsx", "subzy", "naabu", "httpx", "katana", "uro", "gf", "nuclei"];
+            const PIPELINE_ORDER = ["discovery", "dnsx", "subzy", "httpx", "katana", "uro", "gf", "nuclei"];
             const currentIdx = PIPELINE_ORDER.indexOf(jobPhase.toLowerCase());
             PIPELINE_ORDER.forEach((stage, idx) => {
               if (isNewPath && ["discovery", "dnsx", "subzy"].includes(stage)) {
@@ -1045,11 +1057,24 @@ const MainDashboard: React.FC = () => {
           });
         }
 
+        const checkpointPhaseStates: Record<string, string> = {};
+        if (!isWsActive && activeJobFromServer?.checkpoint?.phase_states) {
+          activeJobFromServer.checkpoint.phase_states.forEach((entry: any) => {
+            if (entry?.phase && entry?.status) {
+              checkpointPhaseStates[entry.phase] = String(entry.status).toLowerCase();
+            }
+          });
+        }
+
         return {
           ...prev,
           jobId: activeJobFromServer && ["running", "pending", "paused", "stopped"].includes(activeJobFromServer.status) ? activeJobFromServer.id : null,
           activeJobObject: activeJobFromServer || null,
           lastCompletedJobObject: lastCompletedJobFromServer,
+          phaseStates: Object.keys(checkpointPhaseStates).length > 0 ? checkpointPhaseStates : prev.phaseStates,
+          resumePhase: !isWsActive && activeJobFromServer?.checkpoint?.resume_phase
+            ? activeJobFromServer.checkpoint.resume_phase
+            : prev.resumePhase,
           assets: realAssets,
           subdomains: subdomainList,
           dnsRecords: dns,
@@ -1149,7 +1174,7 @@ const MainDashboard: React.FC = () => {
           });
         }
 
-        const startStage = (isNewPath && (targetType === "IP" || isLocalHost)) ? "naabu" : ((isNewPath) ? "httpx" : "discovery");
+        const startStage = isNewPath ? "httpx" : "discovery";
         const transition = transitionToStage(initialStages, startStage);
         
         let providerStatusUpdates = { ...initialProviderStatus };
@@ -1231,6 +1256,53 @@ const MainDashboard: React.FC = () => {
       }
     } catch (err) {
       console.error("Failed to reset scan", err);
+    }
+  };
+
+  const handleResumeFromPhase = async (jobId: string) => {
+    try {
+      setIsReconnect(false);
+      const data = await apiCall(`/jobs/${jobId}/resume-from-phase`, { method: "POST" });
+      const nextPhaseStates: Record<string, string> = {};
+      (data.phase_states || []).forEach((entry: any) => {
+        if (entry?.phase && entry?.status) {
+          nextPhaseStates[entry.phase] = String(entry.status).toLowerCase();
+        }
+      });
+      setScanState((prev) => ({
+        ...prev,
+        jobId,
+        scanStatus: "running",
+        currentStage: data.resume_phase || prev.currentStage,
+        phaseStates: nextPhaseStates,
+        resumePhase: data.resume_phase || null,
+        activeJobObject: {
+          ...(prev.activeJobObject && prev.activeJobObject.id === jobId ? prev.activeJobObject : {}),
+          id: jobId,
+          status: "running",
+          resumed_from_phase: data.resume_phase || null,
+          checkpoint: {
+            ...((prev.activeJobObject && prev.activeJobObject.id === jobId && prev.activeJobObject.checkpoint) || {}),
+            phase_states: data.phase_states || [],
+            resume_phase: data.resume_phase,
+            resumable: true,
+          },
+        },
+        lastWsEventTime: 0,
+      }));
+      if (wsRef.current) {
+        (wsRef.current as any).isCleanClose = true;
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      setWsResumeNonce((n) => n + 1);
+      setActiveTab("dashboard");
+      setTimeout(() => {
+        if (fetchProjectDataRef.current) fetchProjectDataRef.current();
+      }, 600);
+    } catch (err: any) {
+      console.error("Failed to resume scan from phase", err);
+      alert(err?.message || "Failed to resume scan from phase");
     }
   };
 
@@ -1649,7 +1721,7 @@ const MainDashboard: React.FC = () => {
                     nextProviderStatus = updateProviderStatus(prev.providerStatus, providerName, "COMPLETED");
                   }
                   
-                  const PIPELINE_ORDER = ["discovery", "dnsx", "subzy", "naabu", "httpx", "katana", "uro", "gf", "nuclei_host", "nuclei_endpoint", "nuclei"];
+                  const PIPELINE_ORDER = ["discovery", "dnsx", "subzy", "httpx", "katana", "uro", "gf", "nuclei_host", "nuclei_endpoint", "nuclei"];
                   const currentIdx = PIPELINE_ORDER.indexOf(providerName);
                   if (currentIdx !== -1) {
                     nextStageData = transitionToStage(prev.stages, providerName);
@@ -1747,6 +1819,28 @@ const MainDashboard: React.FC = () => {
                   };
                 });
               }
+            } else if (data.type === "checkpoint") {
+              setScanState((prev) => {
+                if (!activeProjectRef.current || activeProjectRef.current.id !== currentProjectId || jobIdRef.current !== currentJobId) {
+                  return prev;
+                }
+                const nextPhaseStates: Record<string, string> = { ...prev.phaseStates };
+                if (Array.isArray(data.phase_states)) {
+                  data.phase_states.forEach((entry: any) => {
+                    if (entry?.phase && entry?.status) {
+                      nextPhaseStates[entry.phase] = String(entry.status).toLowerCase();
+                    }
+                  });
+                } else if (data.phase && data.status) {
+                  nextPhaseStates[data.phase] = String(data.status).toLowerCase();
+                }
+                return {
+                  ...prev,
+                  phaseStates: nextPhaseStates,
+                  resumePhase: data.resume_phase ?? prev.resumePhase,
+                  lastWsEventTime: Date.now(),
+                };
+              });
             } else if (data.type === "status") {
               if (data.status === "idle") {
                 setScanState(initialScanState);
@@ -1789,6 +1883,7 @@ const MainDashboard: React.FC = () => {
                     stages: nextStageData.stages,
                     currentStage: nextStageData.currentStage,
                     providerStatus: nextProviderStatus,
+                    resumePhase: data.resumed_from_phase ?? prev.resumePhase,
                     lastWsEventTime: Date.now(),
                   };
                 });
@@ -1907,8 +2002,6 @@ const MainDashboard: React.FC = () => {
                   detectedStage = "subzy";
                 } else if (lowerMsg.includes("starting httpx") || lowerMsg.includes("launching httpx") || lowerMsg.includes("httpx probing")) {
                   detectedStage = "httpx";
-                } else if (lowerMsg.includes("starting naabu") || lowerMsg.includes("launching naabu") || lowerMsg.includes("naabu port scan")) {
-                  detectedStage = "naabu";
                 } else if (lowerMsg.includes("starting katana") || lowerMsg.includes("launching katana") || lowerMsg.includes("katana web crawl") || lowerMsg.includes("starting crawl session")) {
                   detectedStage = "katana";
                 } else if (lowerMsg.includes("launching uro") || lowerMsg.includes("uro url normalisation") || lowerMsg.includes("uro completed")) {
@@ -1951,11 +2044,11 @@ const MainDashboard: React.FC = () => {
                   extraStats.subzy_not_vulnerable = parseInt(subzyMatch[2]);
                   extraStats.subzy_unknown = parseInt(subzyMatch[3]);
                   
-                  const transition = transitionToStage(nextStages, "naabu");
+                  const transition = transitionToStage(nextStages, "httpx");
                   nextStages = transition.stages;
                   nextCurrentStage = transition.currentStage;
                   nextProviderStatus = updateProviderStatus(nextProviderStatus, "subzy", "COMPLETED");
-                  nextProviderStatus = updateProviderStatus(nextProviderStatus, "naabu", "RUNNING");
+                  nextProviderStatus = updateProviderStatus(nextProviderStatus, "httpx", "RUNNING");
                 }
 
                 const uroMatch = msg.match(/Uro completed\.\s+Input:\s*(\d+)\s*\|\s*Normalised:\s*(\d+)\s*\|\s*Removed:\s*(\d+)/i);
@@ -2112,7 +2205,7 @@ const MainDashboard: React.FC = () => {
         console.log("Current websocket count:", wsCount);
       }
     };
-  }, [jobId, activeProject?.id]);
+  }, [jobId, activeProject?.id, wsResumeNonce]);
 
   if (loading) {
     return (
@@ -2222,6 +2315,9 @@ const MainDashboard: React.FC = () => {
                 pipelineHalted={scanState.pipelineHalted}
                 providerSkippedReasons={scanState.providerSkippedReasons}
                 onOpenSettings={() => setShowSettingsModal(true)}
+                onResumeFromPhase={handleResumeFromPhase}
+                phaseStates={scanState.phaseStates}
+                resumePhase={scanState.resumePhase}
               />
             )}
 
@@ -2234,7 +2330,10 @@ const MainDashboard: React.FC = () => {
             )}
 
             {activeTab === "runs" && (
-              <RunHistoryTab projectId={activeProject.id} />
+              <RunHistoryTab
+                projectId={activeProject.id}
+                onResumeRequested={handleResumeFromPhase}
+              />
             )}
 
             {activeTab === "subdomains" && (

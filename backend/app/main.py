@@ -1,5 +1,7 @@
+import asyncio
 import logging
 import os
+import sys
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -79,8 +81,40 @@ def _warn_local_only_security() -> None:
         )
 
 
+def _install_quiet_connection_reset_handler() -> None:
+    """Silences the known-benign Proactor "connection_lost" ERROR on Windows.
+
+    Browsers frequently reset keep-alive/WebSocket TCP connections. The
+    ProactorEventLoop then tries to shut down an already-reset socket and logs
+    a full asyncio traceback (WinError 10053/10054) that is not actionable.
+    Keep it at debug level while leaving every other loop error untouched.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    def _handler(loop_: asyncio.AbstractEventLoop, context: dict) -> None:
+        exc = context.get("exception")
+        message = str(context.get("message") or "")
+        winerror = getattr(exc, "winerror", None)
+        if (
+            isinstance(exc, (ConnectionResetError, ConnectionAbortedError))
+            and winerror in (10053, 10054)
+            and "_call_connection_lost" in message
+        ):
+            logger.debug("Ignoring benign Windows connection teardown: %s", exc)
+            return
+        loop_.default_exception_handler(context)
+
+    loop.set_exception_handler(_handler)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _install_quiet_connection_reset_handler()
     _warn_local_only_security()
     # Connect to database on startup
     await connect_to_mongo()

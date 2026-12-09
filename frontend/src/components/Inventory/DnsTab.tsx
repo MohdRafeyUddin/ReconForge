@@ -5,6 +5,7 @@ import { Pagination, usePagination } from "../Common/Pagination";
 
 export interface DnsRecord {
   subdomain: string;
+  url?: string;
   status: string;
   ipv4: string[];
   ipv6: string[];
@@ -35,6 +36,19 @@ export const DnsTab: React.FC<DnsTabProps> = ({
   const [sortKey, setSortKey] = useState<SortKey>("subdomain");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [showExport, setShowExport] = useState(false);
+  const [reachability, setReachability] = useState<"live" | "resolved" | "all">("live");
+
+  const visibleRecords = useMemo(() => {
+    if (reachability === "all") return records;
+    if (reachability === "resolved") {
+      return records.filter((r) =>
+        ["live", "resolved"].includes(String(r.status || "").toLowerCase())
+      );
+    }
+    return records.filter(
+      (r) => String(r.status || "").toLowerCase() === "live"
+    );
+  }, [records, reachability]);
 
   const handleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -47,8 +61,8 @@ export const DnsTab: React.FC<DnsTabProps> = ({
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase().trim();
-    if (!q) return records;
-    return records.filter(
+    if (!q) return visibleRecords;
+    return visibleRecords.filter(
       (r) =>
         (r.subdomain || "").toLowerCase().includes(q) ||
         (r.status && r.status.toLowerCase().includes(q)) ||
@@ -56,7 +70,7 @@ export const DnsTab: React.FC<DnsTabProps> = ({
         (r.ipv6 || []).some((ip) => (ip || "").includes(q)) ||
         (r.cname || []).some((c) => (c || "").toLowerCase().includes(q))
     );
-  }, [records, search]);
+  }, [visibleRecords, search]);
 
   const sorted = useMemo(() => {
     if (!sortKey) return filtered;
@@ -73,7 +87,7 @@ export const DnsTab: React.FC<DnsTabProps> = ({
   }, [filtered, sortKey, sortDir]);
 
   const { page, setPage, pageSize, setPageSize, pageItems, total } =
-    usePagination(sorted, 20, search);
+    usePagination(sorted, 20, `${search}|${reachability}`);
 
   const exportFullCSV = () => {
     const headers = ["Subdomain", "Status", "IPv4", "IPv6", "CNAME", "Resolved At"];
@@ -138,7 +152,21 @@ export const DnsTab: React.FC<DnsTabProps> = ({
             className="w-full bg-dark-input border border-dark-border rounded pl-9 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyber-accent"
           />
         </div>
-        <div className="relative">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider">
+            {visibleRecords.length}/{records.length}
+          </span>
+          <select
+            value={reachability}
+            onChange={(e) => setReachability(e.target.value as "live" | "resolved" | "all")}
+            className="bg-dark-input border border-dark-border rounded text-xs px-2.5 py-1.5 text-slate-300 focus:outline-none focus:border-cyber-accent"
+            title="Reachability filter"
+          >
+            <option value="live">Live HTTP only</option>
+            <option value="resolved">DNS resolved</option>
+            <option value="all">All DNS records</option>
+          </select>
+          <div className="relative">
           <button
             onClick={() => setShowExport((v) => !v)}
             className="bg-dark-input hover:bg-dark-hover border border-dark-border rounded text-xs px-2.5 py-1.5 text-slate-300 hover:text-white flex items-center gap-1.5 cursor-pointer font-semibold animate-pulse"
@@ -162,6 +190,7 @@ export const DnsTab: React.FC<DnsTabProps> = ({
               </button>
             </div>
           )}
+          </div>
         </div>
       </div>
 
@@ -198,7 +227,9 @@ export const DnsTab: React.FC<DnsTabProps> = ({
                 >
                   {records.length === 0
                     ? "No DNS records yet — run a scan with DNSx enabled"
-                    : "No records match search"}
+                    : visibleRecords.length === 0
+                      ? "No DNS records match this reachability filter"
+                      : "No records match search"}
                 </td>
               </tr>
             ) : (
@@ -220,7 +251,7 @@ export const DnsTab: React.FC<DnsTabProps> = ({
                     <td className="p-4 font-bold text-slate-200 font-mono">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <a
-                          href={`https://${r.subdomain}`}
+                          href={r.url && /^https?:\/\//i.test(r.url) ? r.url : `https://${r.subdomain}`}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="hover:text-cyber-accent hover:underline"

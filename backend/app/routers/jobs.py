@@ -10,6 +10,20 @@ from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks, WebSocke
 from bson import ObjectId
 from pydantic import BaseModel, Field
 from app.core.scan_options import normalize_scan_mode
+from app.core.pipeline_phases import (
+    PHASE_TO_EXECUTED,
+    compute_resume_phase,
+    executed_phase_names,
+    merge_phase_state,
+    normalize_phase_states,
+    phase_states_to_list,
+)
+from app.services.checkpoints import (
+    decode_checkpoint_state,
+    load_checkpoint,
+    mark_checkpoint_not_resumable,
+    save_checkpoint,
+)
 from app.database import get_database
 from app.models import JobResponse, serialize_doc
 from app.providers import PROVIDERS
@@ -198,7 +212,13 @@ async def get_registered_providers():
     ]
 
 
-async def run_discovery_job(job_id: str, project_id: str, provider_name: str, seed_domains: List[str]):
+async def run_discovery_job(
+    job_id: str,
+    project_id: str,
+    provider_name: str,
+    seed_domains: List[str],
+    resume: bool = False,
+):
     import time
     from app.core.scope import normalize_seed_domain
     from app.job_control import (
@@ -264,20 +284,59 @@ async def run_discovery_job(job_id: str, project_id: str, provider_name: str, se
         live_running_jobs.discard(task_key)
         return
 
+    # Resume support: load the latest checkpoint before touching job state.
+    checkpoint_doc: Optional[Dict[str, Any]] = None
+    checkpoint_phase_states: Dict[str, Dict[str, Any]] = {}
+    checkpoint_state: Dict[str, Any] = {}
+    checkpoint_seed_domains = list(seed_domains)
+    checkpoint_is_new_path = False
+    checkpoint_target_type = "DOMAIN"
+    if resume:
+        checkpoint_doc = await load_checkpoint(db, str(job_id))
+        if not checkpoint_doc:
+            err_msg = f"[-] Cannot resume job {job_id}: no checkpoint is available."
+            await db.jobs.update_one(
+                {"_id": ObjectId(job_id)},
+                {"$set": {"status": "failed", "finished_at": datetime.utcnow()}, "$push": {"logs": err_msg}},
+            )
+            await manager.broadcast(job_id, {"type": "log", "message": err_msg})
+            await manager.broadcast(job_id, {"type": "status", "status": "failed"})
+            active_job_tasks.pop(task_key, None)
+            live_running_jobs.discard(task_key)
+            return
+        checkpoint_phase_states = normalize_phase_states(checkpoint_doc.get("phase_states"))
+        checkpoint_state = decode_checkpoint_state(checkpoint_doc)
+        checkpoint_seed_domains = list(checkpoint_doc.get("seed_domains") or seed_domains)
+        checkpoint_is_new_path = bool(checkpoint_doc.get("is_new_path"))
+        checkpoint_target_type = str(checkpoint_doc.get("target_type") or "DOMAIN")
+        if checkpoint_seed_domains:
+            seed_domains = checkpoint_seed_domains
+
     # Update job state to running with initial heartbeat
     now_init = datetime.utcnow()
+    start_updates: Dict[str, Any] = {
+        "status": "running",
+        "heartbeat": now_init,
+        "liveness_version": 2,
+    }
+    if resume:
+        start_updates["resumed_at"] = now_init
+    else:
+        start_updates["started_at"] = now_init
+        start_updates["executed_phases"] = []
     await db.jobs.update_one(
         {"_id": ObjectId(job_id)},
-        {"$set": {
-            "status": "running",
-            "started_at": now_init,
-            "heartbeat": now_init,
-            "executed_phases": [],
-            "liveness_version": 2,
-        }}
+        {"$set": start_updates},
     )
-    
-    start_msg = f"[+] Starting job {job_id} using {provider_name} for seed domains: {', '.join(seed_domains)}..."
+
+    if resume and checkpoint_doc:
+        start_msg = (
+            f"[+] Resuming job {job_id} using {provider_name} from phase "
+            f"'{checkpoint_doc.get('resume_phase') or 'start'}' for seed domains: "
+            f"{', '.join(seed_domains)}..."
+        )
+    else:
+        start_msg = f"[+] Starting job {job_id} using {provider_name} for seed domains: {', '.join(seed_domains)}..."
     logger.info(start_msg)
     await db.jobs.update_one({"_id": ObjectId(job_id)}, {"$push": {"logs": start_msg}})
     await manager.broadcast(job_id, {"type": "log", "message": start_msg})
@@ -299,6 +358,24 @@ async def run_discovery_job(job_id: str, project_id: str, provider_name: str, se
     project_name = "Project"
     diff_err = None
     complete_msg = f"[√] Job {job_id} completed successfully."
+
+    if resume and checkpoint_doc:
+        executed_phases.update(executed_phase_names(checkpoint_phase_states))
+        try:
+            resume_job_doc = await db.jobs.find_one(
+                {"_id": ObjectId(job_id)}, {"phase_durations": 1}
+            )
+            phase_timings = list((resume_job_doc or {}).get("phase_durations") or [])
+        except Exception:
+            phase_timings = []
+        if not phase_timings:
+            # Hard-crash recovery: the previous process never wrote phase
+            # durations, so rebuild them from the checkpoint metadata.
+            phase_timings = [
+                {"phase": phase, "duration_seconds": entry.get("duration_seconds")}
+                for phase, entry in checkpoint_phase_states.items()
+                if entry.get("duration_seconds") is not None
+            ]
 
     try:
         # Fetch project configuration (scope, rate_limits, custom_headers, clustering, port_range)
@@ -337,6 +414,19 @@ async def run_discovery_job(job_id: str, project_id: str, provider_name: str, se
             discover_kwargs["scan_mode"] = scan_mode
         if "project_config" in sig.parameters:
             discover_kwargs["project_config"] = project_config
+        if resume and checkpoint_doc and "resume_config" in sig.parameters:
+            discover_kwargs["resume_config"] = {
+                "is_new_path": checkpoint_is_new_path,
+                "phase_states": {
+                    phase: {
+                        "status": entry.get("status"),
+                        "duration_seconds": entry.get("duration_seconds"),
+                    }
+                    for phase, entry in checkpoint_phase_states.items()
+                },
+                "state": decode_checkpoint_state(checkpoint_doc),
+                "resume_phase": checkpoint_doc.get("resume_phase"),
+            }
         generator = provider.discover(seed_domains, **discover_kwargs)
         async for event in generator:
             # Heartbeat update (every 5 seconds)
@@ -388,6 +478,59 @@ async def run_discovery_job(job_id: str, project_id: str, provider_name: str, se
 
             event_type = event.get("type")
 
+            if event_type == "resume_checkpoint":
+                phase_id = str(event.get("phase") or "").strip().lower()
+                if phase_id:
+                    cp_status = str(event.get("status") or "completed").strip().lower()
+                    checkpoint_phase_states = merge_phase_state(
+                        checkpoint_phase_states,
+                        phase_id,
+                        cp_status,
+                        event.get("duration_seconds"),
+                    )
+                    if event.get("is_new_path") is not None:
+                        checkpoint_is_new_path = bool(event.get("is_new_path"))
+                    if event.get("target_type"):
+                        checkpoint_target_type = str(event.get("target_type"))
+                    event_state = event.get("state") or {}
+                    if isinstance(event_state, dict):
+                        checkpoint_state.update(event_state)
+                    legacy_name = PHASE_TO_EXECUTED.get(phase_id)
+                    if legacy_name:
+                        if cp_status == "completed":
+                            executed_phases.add(legacy_name)
+                        elif cp_status == "skipped":
+                            executed_phases.discard(legacy_name)
+                    try:
+                        checkpoint_summary = await save_checkpoint(
+                            db,
+                            job_id=str(job_id),
+                            project_id=str(project_id),
+                            phase_states=checkpoint_phase_states,
+                            state=checkpoint_state,
+                            seed_domains=checkpoint_seed_domains or seed_domains,
+                            is_new_path=checkpoint_is_new_path,
+                            target_type=checkpoint_target_type,
+                        )
+                        if checkpoint_summary:
+                            await db.jobs.update_one(
+                                {"_id": ObjectId(job_id)},
+                                {"$set": {"checkpoint": checkpoint_summary}},
+                            )
+                    except Exception as cp_exc:
+                        logger.warning(
+                            "Non-fatal: failed to persist checkpoint for %s: %s",
+                            job_id, cp_exc,
+                        )
+                    await manager.broadcast(job_id, {
+                        "type": "checkpoint",
+                        "phase": phase_id,
+                        "status": cp_status,
+                        "resume_phase": compute_resume_phase(checkpoint_phase_states),
+                        "phase_states": phase_states_to_list(checkpoint_phase_states),
+                    })
+                continue
+
             if event_type == "phase_timing":
                 phase_name = str(event.get("phase") or "unknown")
                 phase_timings.append({
@@ -434,8 +577,6 @@ async def run_discovery_job(job_id: str, project_id: str, provider_name: str, se
                             break
 
                 # Detect executed phases from logs
-                if "naabu" in msg_l or "port scan" in msg_l:
-                    executed_phases.add("port_scanning")
                 if "httpx" in msg_l or "web probing" in msg_l:
                     executed_phases.add("web_probing")
                 if "katana" in msg_l or "crawling" in msg_l:
@@ -1082,7 +1223,7 @@ async def run_discovery_job(job_id: str, project_id: str, provider_name: str, se
 
             elif event_type == "scan_summary":
                 # Forward available summary fields without inventing zero values
-                # for internal stages such as HTTPX or Naabu.
+                # for internal stages such as HTTPX.
                 summary_payload = {"type": "scan_summary"}
                 summary_payload.update({
                     key: value
@@ -1139,8 +1280,6 @@ async def run_discovery_job(job_id: str, project_id: str, provider_name: str, se
                         executed_phases.discard("param_discovery")
                     elif tool in ("katana", "gau", "waymore", "subjs", "url_discovery"):
                         executed_phases.discard("url_discovery")
-                    elif tool in ("naabu", "port_scanning"):
-                        executed_phases.discard("port_scanning")
                     elif tool in ("nuclei", "nuclei_host", "nuclei_endpoint", "dalfox", "openredirex", "vulnerability_scan"):
                         executed_phases.discard("vulnerability_scan")
                     elif any(p in tool for p in ("subfinder", "assetfinder", "chaos", "amass", "subdomain")):
@@ -1319,7 +1458,11 @@ async def run_discovery_job(job_id: str, project_id: str, provider_name: str, se
                 })
 
         # Save executed/skipped phases and rejected urls to MongoDB job document
-        if passive_executed and not passive_killed_or_failed:
+        passive_restored = (
+            str((checkpoint_phase_states.get("passive_discovery") or {}).get("status") or "")
+            == "completed"
+        )
+        if passive_restored or (passive_executed and not passive_killed_or_failed):
             executed_phases.add("subdomain_discovery")
         else:
             executed_phases.discard("subdomain_discovery")
@@ -1348,8 +1491,17 @@ async def run_discovery_job(job_id: str, project_id: str, provider_name: str, se
         logger.info(complete_msg)
         await db.jobs.update_one(
             {"_id": ObjectId(job_id)},
-            {"$set": {"status": "completed", "finished_at": datetime.utcnow()}, "$push": {"logs": complete_msg}}
+            {"$set": {
+                "status": "completed",
+                "finished_at": datetime.utcnow(),
+                "checkpoint.resumable": False,
+                "checkpoint.resume_phase": None,
+            }, "$push": {"logs": complete_msg}}
         )
+        try:
+            await mark_checkpoint_not_resumable(db, str(job_id))
+        except Exception:
+            pass
         await manager.broadcast(job_id, {"type": "log", "message": complete_msg})
         await manager.broadcast(job_id, {"type": "status", "status": "completed"})
 
@@ -1550,6 +1702,124 @@ async def resume_job(job_id: str):
     return {"status": "running"}
 
 
+@router.post("/{job_id}/resume-from-phase")
+async def resume_from_phase(job_id: str, background_tasks: BackgroundTasks):
+    """Resumes a failed/stopped/interrupted scan from its latest checkpoint.
+
+    The same job ID is reused: logs are appended, assets stay job-scoped, and
+    run history is overwritten when the resumed run finishes.
+    """
+    db = get_database()
+    if not ObjectId.is_valid(job_id):
+        raise HTTPException(status_code=400, detail="Invalid job ID format")
+    job = await db.jobs.find_one({"_id": ObjectId(job_id)})
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if str(job.get("provider_name") or "") != "Unified Discovery":
+        raise HTTPException(
+            status_code=400,
+            detail="Only Unified Discovery scans support resume from a phase",
+        )
+
+    current_status = str(job.get("status") or "")
+    if current_status not in ("failed", "stopped", "interrupted"):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Job cannot be resumed from {current_status}. Only failed, "
+                "stopped or interrupted scans can resume from a phase."
+            ),
+        )
+
+    from app.job_control import (
+        active_job_tasks,
+        clear_job_stopped,
+        resume_job_flag,
+    )
+
+    existing_task = active_job_tasks.get(str(job_id))
+    if existing_task is not None and not existing_task.done():
+        raise HTTPException(status_code=409, detail="Job is still running")
+
+    checkpoint_doc = await load_checkpoint(db, str(job_id))
+    if not checkpoint_doc:
+        raise HTTPException(status_code=409, detail="No checkpoint is available for this job")
+
+    phase_states = normalize_phase_states(checkpoint_doc.get("phase_states"))
+    resume_phase = compute_resume_phase(phase_states)
+    if not resume_phase:
+        raise HTTPException(status_code=409, detail="All phases are already completed")
+    if not decode_checkpoint_state(checkpoint_doc):
+        raise HTTPException(
+            status_code=409,
+            detail="Checkpoint state is unavailable; start a new scan instead",
+        )
+
+    seed_domains = list(checkpoint_doc.get("seed_domains") or [])
+    if not seed_domains:
+        project = await db.projects.find_one({"_id": ObjectId(job.get("project_id"))})
+        seed_domains = list((project or {}).get("seed_domains") or [])
+    if not seed_domains:
+        raise HTTPException(status_code=409, detail="Checkpoint does not contain seed domains")
+
+    clear_job_stopped(str(job_id))
+    try:
+        resume_job_flag(str(job_id))
+    except Exception:
+        pass
+
+    now = datetime.utcnow()
+    checkpoint_summary = dict(job.get("checkpoint") or {})
+    checkpoint_summary.update({
+        "phase_states": phase_states_to_list(phase_states),
+        "resume_phase": resume_phase,
+        "resumable": True,
+        "updated_at": now,
+    })
+    completed_count = len(executed_phase_names(phase_states))
+    resume_msg = (
+        f"[+] Resuming job {job_id} from phase '{resume_phase}' "
+        f"({completed_count} completed phase(s) will be skipped)."
+    )
+    await db.jobs.update_one(
+        {"_id": ObjectId(job_id)},
+        {
+            "$set": {
+                "status": "running",
+                "heartbeat": now,
+                "finished_at": None,
+                "resumed_at": now,
+                "resumed_from_phase": resume_phase,
+                "resume_count": int(job.get("resume_count") or 0) + 1,
+                "checkpoint": checkpoint_summary,
+            },
+            "$push": {"logs": resume_msg},
+        },
+    )
+    await manager.broadcast(job_id, {"type": "log", "message": resume_msg})
+    await manager.broadcast(job_id, {
+        "type": "status",
+        "status": "running",
+        "resumed_from_phase": resume_phase,
+    })
+
+    background_tasks.add_task(
+        run_discovery_job,
+        str(job_id),
+        str(job.get("project_id")),
+        str(job.get("provider_name")),
+        seed_domains,
+        resume=True,
+    )
+
+    return {
+        "status": "running",
+        "job_id": str(job_id),
+        "resume_phase": resume_phase,
+        "phase_states": phase_states_to_list(phase_states),
+    }
+
+
 @router.post("/{job_id}/stop")
 async def stop_job(job_id: str):
     db = get_database()
@@ -1637,7 +1907,7 @@ async def reset_job(job_id: str):
 
     deleted_counts = {}
     if project_id:
-        for collection in ("assets", "jobs", "run_assets", "scan_runs", "scan_diffs", "system_locks"):
+        for collection in ("assets", "jobs", "run_assets", "scan_runs", "scan_diffs", "scan_checkpoints", "system_locks"):
             try:
                 result = await db[collection].delete_many({"project_id": project_id})
                 deleted_counts[collection] = result.deleted_count
@@ -1935,12 +2205,8 @@ async def run_targeted_job(
             per_host_timeout=cap,
         )
     elif tool == "screenshots":
-        import os as _os
         from urllib.parse import urlparse as _urlparse
-        from app.providers.url_merge import (
-            SCREENSHOT_SKIP_EXTENSIONS,
-            get_url_priority,
-        )
+        from app.providers.url_merge import select_targeted_screenshot_urls
 
         # Include cloud services discovered from the selected host(s) so their
         # screenshots appear alongside the host in the Screenshots tab.
@@ -1991,21 +2257,28 @@ async def run_targeted_job(
         if cloud_targets:
             targets = list(dict.fromkeys([*targets, *cloud_targets]))
 
-        # Capture parameterised/API endpoints first if the time cap truncates
-        # the run. Raw JS/text/media files make useless screenshots and can
-        # hang the browser, so they are skipped.
-        ordered_targets = sorted(
-            targets, key=lambda u: (get_url_priority(u), len(u), u)
-        )
-        screenshot_targets = [
-            url
-            for url in ordered_targets
-            if _os.path.splitext(_urlparse(url).path.lower())[1]
-            not in SCREENSHOT_SKIP_EXTENSIONS
-        ]
-        static_skipped = len(ordered_targets) - len(screenshot_targets)
-        provider = GowitnessProvider()
         shot_cfg = project.get("screenshot_options") or {}
+        try:
+            targeted_max_urls = max(
+                1, min(int(shot_cfg.get("targeted_max_urls", 200) or 200), 1000)
+            )
+        except (TypeError, ValueError):
+            targeted_max_urls = 200
+        try:
+            max_urls_per_path = max(
+                1, min(int(shot_cfg.get("max_urls_per_path", 2) or 2), 20)
+            )
+        except (TypeError, ValueError):
+            max_urls_per_path = 2
+
+        requested_targets = len(targets)
+        screenshot_targets = select_targeted_screenshot_urls(
+            targets,
+            max_urls=targeted_max_urls,
+            max_per_path=max_urls_per_path,
+        )
+        skipped_targets = max(0, requested_targets - len(screenshot_targets))
+        provider = GowitnessProvider()
 
         async def _screenshot_events():
             if cloud_targets:
@@ -2016,12 +2289,12 @@ async def run_targeted_job(
                         "related to the selected host(s)."
                     ),
                 }
-            if static_skipped:
+            if skipped_targets:
                 yield {
                     "type": "log",
                     "message": (
-                        f"[*] Skipping {static_skipped} static asset URL(s) "
-                        "that would not produce useful screenshots."
+                        f"[*] Screenshot scope: {len(screenshot_targets)} target(s); "
+                        f"skipped {skipped_targets} static/duplicate/over-cap URL(s)."
                     ),
                 }
             async for ev in provider.discover(

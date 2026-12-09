@@ -107,13 +107,14 @@ def test_tool_resolution_single_call_and_allowlist():
         assert len(captured_cmds) == 1
         cmd = captured_cmds[0]
 
-        # 2. Assert: Command matches wsl -e bash -lc 'for t in ...; do echo "$t=$(command -v $t)"; done'
+        # 2. Assert: Command matches wsl -e bash -lc single-call resolution
         assert cmd[0] == "wsl"
         assert cmd[1] == "-e"
         assert cmd[2] == "bash"
         assert cmd[3] == "-lc"
         bash_script = cmd[4]
-        assert 'echo "$t=$(command -v $t)"' in bash_script
+        assert 'p=$(command -v "$t")' in bash_script
+        assert 'echo "$t=$p"' in bash_script
         assert "for t in " in bash_script
 
         # 3. Assert: Allowlist names only

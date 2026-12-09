@@ -15,7 +15,10 @@ import app.database as database_module
 import app.providers.gowitness_provider as gowitness_module
 from app.main import app
 from app.providers.gowitness_provider import GowitnessProvider
-from app.providers.url_merge import select_screenshot_targets
+from app.providers.url_merge import (
+    select_screenshot_targets,
+    select_targeted_screenshot_urls,
+)
 from app.services.diff_engine import compute_and_save_diff
 from app.services.run_history import RUNS_BASE_DIR, record_run_asset, record_run_history
 from app.services.screenshot_storage import SCREENSHOT_ROOT, STORAGE_ROOT, get_run_dir
@@ -732,6 +735,45 @@ def test_select_screenshot_targets_caps_extras_per_host_and_globally():
         live, a_candidates + b_candidates, max_urls=3, max_per_host_extras=5
     )
     assert global_cap == ["https://a.test", "https://b.test", "https://a.test/page-0"]
+
+
+def test_select_targeted_screenshot_urls_dedupes_path_variants():
+    urls = [
+        "https://app.example.test/xss.html?a=1",
+        "https://app.example.test/xss.html?a=2",
+        "https://app.example.test/xss.html?a=3",
+        "https://app.example.test/xss.html",
+        "https://app.example.test/safe",
+        "https://app.example.test/app.js",
+        "https://app.example.test/style.css",
+    ]
+
+    targets = select_targeted_screenshot_urls(
+        urls, max_urls=100, max_per_path=2
+    )
+
+    assert len(targets) == 3
+    assert sum(1 for url in targets if "/xss.html" in url) == 2
+    assert "https://app.example.test/safe" in targets
+    assert all(not url.endswith((".js", ".css")) for url in targets)
+
+
+def test_select_targeted_screenshot_urls_respects_global_cap():
+    urls = [f"https://app.example.test/page-{i}" for i in range(20)]
+    targets = select_targeted_screenshot_urls(urls, max_urls=5, max_per_path=2)
+    assert len(targets) == 5
+
+
+def test_select_screenshot_targets_keeps_all_roots_beyond_cap():
+    live = [f"https://host{i}.a.test" for i in range(6)]
+    candidates = ["https://host0.a.test/extra"]
+
+    targets = select_screenshot_targets(
+        live, candidates, max_urls=2, max_per_host_extras=5
+    )
+
+    # Live host roots must never be dropped by the extras budget.
+    assert targets == live
 
 
 def test_select_screenshot_targets_extras_do_not_displace_roots():

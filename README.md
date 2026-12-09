@@ -14,7 +14,7 @@ ReconForge automates the end-to-end intelligence collection pipeline for securit
 
 *   **Discovery Layer**: Passive subdomain gathering via **Subfinder**, **Assetfinder**, **Amass**, and **Chaos**.
 *   **Resolution & Validation**: DNS mapping via **DNSx** and CNAME takeover scanning via **Subzy**.
-*   **Port & Service Discovery**: Multi-protocol port checking via **Naabu** and web response probing via **HTTPX**.
+*   **Web Probing**: Live host detection, status codes, and technology fingerprinting via **HTTPX**. On-demand targeted port scans are available via **Naabu**.
 *   **Spidering & Crawling**: Parameter and endpoints crawling using **Katana** and historical URL querying via **GAU**.
 *   **JavaScript Analysis**: Extract JS dependencies using **SubJS** and search for API endpoints or credentials using **LinkFinder**.
 *   **URL Processing**: Parameter normalization via **Uro** and vulnerability classification via **GF** patterns (SQLi, XSS, SSRF, LFI, RCE, IDOR, SSTI, AWS, etc.).
@@ -43,7 +43,7 @@ Below is the execution flow of the ReconForge automated pipeline:
                         |
                         v
           +---------------------------+
-          |       HTTP Probing        | (Naabu + HTTPX Gating)
+          |       HTTP Probing        | (HTTPX Gating)
           +---------------------------+
                         |
                         v
@@ -147,7 +147,7 @@ HTTPX:
 go install github.com/projectdiscovery/httpx/cmd/httpx@latest
 ```
 
-Naabu:
+Naabu (used by on-demand targeted port scans):
 ```bash
 go install github.com/projectdiscovery/naabu/v2/cmd/naabu@latest
 ```
@@ -343,8 +343,7 @@ partial output is kept, and a `stage_timeout` event is recorded.
 **Always-on phases**
 
 Passive discovery, DNS resolution, HTTPX probing, subdomain takeover checks,
-Katana, SubJS, JS analysis, URL merge/Uro, GF classification, and a baseline
-top-1000 port scan.
+Katana, SubJS, JS analysis, URL merge/Uro, and GF classification.
 
 **Optional phases** (`phase_switches` on the project document)
 
@@ -354,7 +353,6 @@ top-1000 port scan.
 | `waymore` — historical archive supplement | OFF | 240s | Medium |
 | `ffuf` — content discovery | OFF | 600s | High |
 | `param_discovery` — Arjun/x8 | OFF | 300s | Medium |
-| `wide_port_scan` — upgrade baseline to `port_range` | OFF | 600s | High |
 | `active_scanners` — Nuclei/Dalfox/OpenRedirex | OFF | 900s | Very high |
 | `screenshots` — GoWitness | OFF | 300s | Medium |
 
@@ -367,7 +365,7 @@ a legacy schedule mode and launches a full scan.
 
 **Targeted runs**
 
-Run ffuf, Arjun/x8, or a wide port scan on selected hosts only:
+Run ffuf, Arjun/x8, or a targeted port scan on selected hosts only:
 
 ```http
 POST /api/v1/jobs/project/{project_id}/targeted

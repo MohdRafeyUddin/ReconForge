@@ -319,6 +319,10 @@ async def record_run_history(
             "tool_versions": tool_versions or {},
             "config_snapshot": config_snapshot,
             "raw_output_paths": raw_output_paths,
+            "checkpoint": job.get("checkpoint") or None,
+            "resumed_from_phase": job.get("resumed_from_phase"),
+            "resumed_at": job.get("resumed_at"),
+            "resume_count": job.get("resume_count") or 0,
             "created_at": datetime.utcnow(),
         }
 

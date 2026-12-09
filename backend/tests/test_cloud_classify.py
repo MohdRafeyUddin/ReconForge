@@ -106,6 +106,16 @@ async def test_classify_store_and_cloud_services_endpoint_real_mongo():
                 "in_scope_keyword": "example",
             },
         })
+        # A URL asset discovered after the last full scan should be classified
+        # dynamically by the cloud-services endpoint.
+        await db.assets.insert_one({
+            "project_id": pid,
+            "type": "historical_url",
+            "domain": "https://d222.cloudfront.net/x",
+            "value": "https://d222.cloudfront.net/x",
+            "status": "live",
+            "metadata": {"url": "https://d222.cloudfront.net/x"},
+        })
 
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
@@ -114,7 +124,11 @@ async def test_classify_store_and_cloud_services_endpoint_real_mongo():
             res = await ac.get(f"/api/v1/assets/project/{pid}/cloud-services")
             assert res.status_code == 200, res.text
             body = res.json()
-            assert body["total"] == 3
-            assert body["providers"]["aws"] == 3
+            assert body["total"] == 4
+            assert body["providers"]["aws"] == 4
+            assert any(
+                item["value"] == "https://d222.cloudfront.net/x"
+                for item in body["items"]
+            )
     finally:
         await teardown_real_test_db(client, db, old_db, old_is_mock)

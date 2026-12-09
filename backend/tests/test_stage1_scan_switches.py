@@ -93,17 +93,17 @@ async def test_phase_switches_default_off_and_persist_real_mongo():
             updated = await ac.put(f"/api/v1/projects/{project['id']}", json={
                 "phase_switches": {
                     "ffuf": {"enabled": True, "time_cap_seconds": 123},
-                    "wide_port_scan": {"enabled": True, "time_cap_seconds": 99999},
+                    "active_scanners": {"enabled": True, "time_cap_seconds": 99999},
                 }
             })
             assert updated.status_code == 200, updated.text
             body = updated.json()
             assert body["phase_switches"]["ffuf"]["enabled"] is True
             assert body["phase_switches"]["ffuf"]["time_cap_seconds"] == 123
-            assert body["phase_switches"]["wide_port_scan"]["enabled"] is True
+            assert body["phase_switches"]["active_scanners"]["enabled"] is True
             # Time caps are clamped to 2 hours.
-            assert body["phase_switches"]["wide_port_scan"]["time_cap_seconds"] == 7200
-            for key in set(PHASE_SWITCH_DEFAULTS) - {"ffuf", "wide_port_scan"}:
+            assert body["phase_switches"]["active_scanners"]["time_cap_seconds"] == 7200
+            for key in set(PHASE_SWITCH_DEFAULTS) - {"ffuf", "active_scanners"}:
                 assert body["phase_switches"][key]["enabled"] is False
 
             stored = await db.projects.find_one({"_id": ObjectId(project["id"])})

@@ -18,10 +18,7 @@ Phase 2 – DNS Resolution
 Phase 3 – Subdomain Takeover
     Subzy
 
-Phase 4 – Port Scanning
-    Naabu (LIVE hosts)
-
-Phase 5 – HTTP Probing
+Phase 4 – HTTP Probing
     HTTPX
 
 Phase 6 – Web Crawling
@@ -75,7 +72,6 @@ from app.providers.amass_provider import AmassProvider
 from app.providers.chaos_provider import ChaosProvider
 from app.providers.dnsx_provider import DnsxProvider
 from app.providers.subzy_provider import SubzyProvider
-from app.providers.naabu_provider import NaabuProvider
 from app.providers.httpx_provider import HttpxProvider
 from app.providers.katana_provider import KatanaProvider
 from app.providers.uro_provider import UroProvider
@@ -107,6 +103,7 @@ from app.core.provider_keys import sync_subfinder_config_to_wsl
 from app.providers.url_merge import merge_urls
 from app.core.scope import filter_scope, is_in_scope, is_ip_in_scope, validate_hostname, is_disallowed_ip, get_root_domain
 from app.core.tools import is_tool_available, get_tool_status
+from app.core.pipeline_phases import FINISHED_STATUSES, normalize_phase_states
 
 logger = logging.getLogger("reconforge.providers.unified")
 
@@ -185,6 +182,103 @@ def detect_target_type(input_str: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Checkpoint / resume support
+# ---------------------------------------------------------------------------
+
+# Locals captured at each phase boundary. Only keys that exist at that point in
+# the pipeline are included, so the snapshot is cumulative and phase-aware.
+RESUME_STATE_KEYS: Tuple[str, ...] = (
+    "provider_counts",
+    "total_unique",
+    "unique_subdomains",
+    "resolved_subdomains",
+    "unique_resolved",
+    "dns_cnames",
+    "dnsx_resolved",
+    "dnsx_nxdomain",
+    "dnsx_wildcards",
+    "subzy_vulnerable",
+    "cloud_buckets_found",
+    "live_hosts",
+    "live_host_targets",
+    "live_host_urls",
+    "host_to_live_url",
+    "all_live_assets",
+    "waf_detected_hosts",
+    "active_candidate_hosts",
+    "unique_live_hosts",
+    "unique_live_urls",
+    "all_ffuf_urls",
+    "ffuf_paths_discovered",
+    "all_api_spec_urls",
+    "api_specs_discovered",
+    "graphql_endpoints_discovered",
+    "graphql_urls",
+    "all_katana_urls",
+    "katana_hosts_scanned",
+    "katana_urls_discovered",
+    "all_gau_urls",
+    "all_waymore_urls",
+    "all_js_files",
+    "all_linkfinder_urls",
+    "js_endpoint_parents",
+    "js_analysis_files",
+    "js_analysis_endpoints",
+    "linkfinder_endpoints",
+    "merged_urls",
+    "merged_raw_list",
+    "uro_normalised_urls",
+    "uro_removed",
+    "cloud_screenshot_urls",
+    "screenshot_targets",
+    "gowitness_screenshots",
+    "secrets_found",
+    "all_param_urls",
+    "params_discovered",
+    "gf_classified",
+    "gf_endpoint_urls",
+    "gf_xss_urls",
+    "gf_redirect_urls",
+    "nuclei_host_findings",
+    "nuclei_endpoint_findings",
+    "dalfox_findings",
+    "openredirex_findings",
+    "oast_interactions",
+    "tech_routing_findings",
+    "wpscan_findings",
+)
+
+
+def _checkpoint_state_snapshot(local_vars: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.checkpoints import normalize_state
+
+    snapshot: Dict[str, Any] = {}
+    for key in RESUME_STATE_KEYS:
+        if key in local_vars:
+            snapshot[key] = normalize_state(local_vars[key])
+    return snapshot
+
+
+def _checkpoint_event(
+    phase: str,
+    status: str,
+    duration_seconds: Optional[float],
+    local_vars: Dict[str, Any],
+    is_new_path: bool,
+    target_type: str,
+) -> Dict[str, Any]:
+    return {
+        "type": "resume_checkpoint",
+        "phase": phase,
+        "status": status,
+        "duration_seconds": round(duration_seconds, 2) if duration_seconds is not None else None,
+        "state": _checkpoint_state_snapshot(local_vars),
+        "is_new_path": bool(is_new_path),
+        "target_type": target_type,
+    }
+
+
+# ---------------------------------------------------------------------------
 # UnifiedDiscoveryProvider
 # ---------------------------------------------------------------------------
 
@@ -217,7 +311,7 @@ class UnifiedDiscoveryProvider(BaseProvider):
     @property
     def description(self) -> str:
         return (
-            "Full ASM pipeline: Passive Discovery → DNSx → Subzy → Naabu → "
+            "Full ASM pipeline: Passive Discovery → DNSx → Subzy → "
             "HTTPX → Katana → Uro → GF → Nuclei."
         )
 
@@ -336,7 +430,32 @@ class UnifiedDiscoveryProvider(BaseProvider):
         seed_domains: List[str],
         scan_mode: str = "fast",
         project_config: Optional[Dict[str, Any]] = None,
+        resume_config: Optional[Dict[str, Any]] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
+        resume_context = resume_config or {}
+        resume_mode = bool(resume_context)
+        resume_phase_states = normalize_phase_states(resume_context.get("phase_states") or {})
+        restored_state = resume_context.get("state") or {}
+
+        def done(phase_id: str) -> bool:
+            entry = resume_phase_states.get(phase_id) or {}
+            return bool(resume_mode and entry.get("status") in FINISHED_STATUSES)
+
+        def restored(key: str, default: Any = None) -> Any:
+            value = restored_state.get(key, default)
+            return default if value is None else value
+
+        def restored_status(phase_id: str, default: str = "completed") -> str:
+            entry = resume_phase_states.get(phase_id) or {}
+            return str(entry.get("status") or default)
+
+        def restored_duration(phase_id: str) -> Optional[float]:
+            entry = resume_phase_states.get(phase_id) or {}
+            value = entry.get("duration_seconds")
+            try:
+                return float(value) if value is not None else None
+            except (TypeError, ValueError):
+                return None
 
         # Seed domain normalization (e.g. *.example.com -> example.com)
         from app.core.scope import normalize_seed_domain
@@ -366,7 +485,6 @@ class UnifiedDiscoveryProvider(BaseProvider):
         waymore_enabled = True
         ffuf_enabled = True
         param_discovery_enabled = True
-        wide_port_scan_enabled = True
         active_scanners_enabled = phase_switch_enabled(phase_switches, "active_scanners")
         screenshots_enabled = True
 
@@ -403,7 +521,7 @@ class UnifiedDiscoveryProvider(BaseProvider):
                 return True
             return is_tool_available(tool_name)
 
-        DEFAULT_TOOL_RPS = {"httpx": 20, "katana": 10, "nuclei": 10, "naabu": 300, "ffuf": 20, "arjun": 10}
+        DEFAULT_TOOL_RPS = {"httpx": 20, "katana": 10, "nuclei": 10, "ffuf": 20, "arjun": 10}
         global_rps = int(rate_limits_cfg.get("global_rps") or 10)
         per_tool_rps = rate_limits_cfg.get("per_tool") or {}
 
@@ -467,7 +585,25 @@ class UnifiedDiscoveryProvider(BaseProvider):
         js_analysis_files: List[Dict[str, Any]] = []
         graphql_urls: List[str] = []
 
-        if is_new_path:
+        if resume_mode:
+            provider_counts.update(dict(restored("provider_counts", {}) or {}))
+            total_unique = int(restored("total_unique", total_unique) or 0)
+            subzy_vulnerable = int(restored("subzy_vulnerable", 0) or 0)
+            cloud_buckets_found = int(restored("cloud_buckets_found", 0) or 0)
+            dnsx_resolved = int(restored("dnsx_resolved", 0) or 0)
+            dnsx_nxdomain = int(restored("dnsx_nxdomain", 0) or 0)
+            dnsx_wildcards = int(restored("dnsx_wildcards", 0) or 0)
+            js_analysis_endpoints = int(restored("js_analysis_endpoints", 0) or 0)
+            secrets_found = int(restored("secrets_found", 0) or 0)
+            oast_interactions = int(restored("oast_interactions", 0) or 0)
+            tech_routing_findings = int(restored("tech_routing_findings", 0) or 0)
+            wpscan_findings = int(restored("wpscan_findings", 0) or 0)
+            js_analysis_files = [
+                item for item in restored("js_analysis_files", []) if isinstance(item, dict)
+            ]
+            graphql_urls = list(restored("graphql_urls", []))
+
+        if is_new_path and not resume_mode:
             yield {"type": "log", "message": "Skipping Passive Discovery"}
             yield {"type": "log", "message": "Skipping DNS Resolution"}
             yield {"type": "log", "message": "Skipping Subdomain Takeover Check (Subzy)"}
@@ -496,19 +632,56 @@ class UnifiedDiscoveryProvider(BaseProvider):
             }
             
             unique_resolved = [seed]
-            
-            if target_type == "IP" or is_localhost:
-                yield {"type": "log", "message": "Starting from Naabu"}
-            else:
-                yield {"type": "log", "message": "Starting from HTTPX"}
+
+            # Mark the discovery/DNS/takeover phases as skipped so a resume
+            # starts at HTTP probing for new-path targets.
+            for _phase_id in (
+                "passive_discovery",
+                "dns_bruteforce",
+                "dns_resolution",
+                "takeover_crosscheck",
+            ):
+                yield _checkpoint_event(
+                    _phase_id, "skipped", None, locals(), is_new_path, target_type
+                )
+
+            yield {"type": "log", "message": "Starting from HTTPX"}
+
+        elif resume_mode and bool(resume_context.get("is_new_path")):
+            unique_resolved = list(restored("unique_resolved", [seed])) or [seed]
+            yield {
+                "type": "log",
+                "message": (
+                    "[*] Resume: new-path target detected; restoring the probe "
+                    "target and skipping discovery/DNS/takeover."
+                ),
+            }
 
         else:
             # ================================================================
             # PHASE 1: Concurrent passive discovery
             # ================================================================
             phase1_started = time.monotonic()
-            discovered_subdomains: List[str] = []
+            passive_completed = done("passive_discovery")
+            discovered_subdomains: List[str] = (
+                list(restored("unique_subdomains", [])) if passive_completed else []
+            )
             event_queue: asyncio.Queue = asyncio.Queue()
+
+            if passive_completed:
+                yield {
+                    "type": "log",
+                    "message": (
+                        f"[*] Resume: passive discovery already completed "
+                        f"({len(discovered_subdomains)} subdomains restored)."
+                    ),
+                }
+            else:
+                # Initial checkpoint so a failure inside passive discovery is
+                # still resumable (the phase restarts from its beginning).
+                yield _checkpoint_event(
+                    "passive_discovery", "pending", None, locals(), is_new_path, target_type
+                )
 
             async def run_passive(provider: BaseProvider, label: str) -> None:
                 logger.info("[*] Launching passive provider: %s", label)
@@ -556,7 +729,8 @@ class UnifiedDiscoveryProvider(BaseProvider):
 
             tasks = []
             missing_passive = []
-            for p, lbl in self.PASSIVE_PROVIDERS:
+            passive_provider_list = [] if passive_completed else self.PASSIVE_PROVIDERS
+            for p, lbl in passive_provider_list:
                 if not is_available(lbl):
                     missing_passive.append(lbl)
                     yield {"type": "log", "message": f"[!] Tool '{lbl}' is not installed in WSL. Skipping."}
@@ -716,7 +890,8 @@ class UnifiedDiscoveryProvider(BaseProvider):
             )
             logger.info(phase1_summary)
             yield {"type": "log", "message": phase1_summary}
-            yield timing("passive_discovery", phase1_started)
+            if not passive_completed:
+                yield timing("passive_discovery", phase1_started)
 
             if not unique_subdomains:
                 yield {"type": "log", "message": "[*] No subdomains discovered. Aborting pipeline."}
@@ -742,10 +917,28 @@ class UnifiedDiscoveryProvider(BaseProvider):
                 }
                 return
 
+            yield _checkpoint_event(
+                "passive_discovery",
+                "completed",
+                restored_duration("passive_discovery") if passive_completed else (time.monotonic() - phase1_started),
+                locals(),
+                is_new_path,
+                target_type,
+            )
+
             # ================================================================
             # PHASE 1.5: DNS Brute Force + Permutations (switch-gated)
             # ================================================================
-            if not dns_bruteforce_enabled:
+            dns_bf_elapsed: Optional[float] = None
+            dns_bf_status = "skipped"
+            if done("dns_bruteforce"):
+                dns_bf_status = restored_status("dns_bruteforce")
+                dns_bf_elapsed = restored_duration("dns_bruteforce")
+                yield {
+                    "type": "log",
+                    "message": "[*] Resume: DNS brute force already completed; skipping.",
+                }
+            elif not dns_bruteforce_enabled:
                 yield {
                     "type": "stage_skipped",
                     "stage": "DNS Brute Force & Permutations",
@@ -780,6 +973,17 @@ class UnifiedDiscoveryProvider(BaseProvider):
                 for ev in bf_scope_events:
                     yield ev
                 yield timing("dns_bruteforce", dns_bf_started)
+                dns_bf_elapsed = time.monotonic() - dns_bf_started
+                dns_bf_status = "completed"
+
+            yield _checkpoint_event(
+                "dns_bruteforce",
+                dns_bf_status,
+                dns_bf_elapsed,
+                locals(),
+                is_new_path,
+                target_type,
+            )
 
             # ================================================================
             # PHASE 2: DNS Resolution (DNSx)
@@ -799,8 +1003,24 @@ class UnifiedDiscoveryProvider(BaseProvider):
 
             resolved_subdomains: List[str] = []
             dns_cnames: Dict[str, List[str]] = {}
+            dns_resolution_status = "completed"
 
-            if not is_available("dnsx"):
+            if done("dns_resolution"):
+                dns_resolution_status = restored_status("dns_resolution")
+                resolved_subdomains = list(restored("resolved_subdomains", []))
+                dns_cnames = dict(restored("dns_cnames", {}))
+                dnsx_resolved = int(restored("dnsx_resolved", len(resolved_subdomains)) or 0)
+                dnsx_nxdomain = int(restored("dnsx_nxdomain", 0) or 0)
+                dnsx_wildcards = int(restored("dnsx_wildcards", 0) or 0)
+                yield {
+                    "type": "log",
+                    "message": (
+                        f"[*] Resume: DNS resolution already completed "
+                        f"({len(resolved_subdomains)} resolved hosts restored)."
+                    ),
+                }
+            elif not is_available("dnsx"):
+                dns_resolution_status = "skipped"
                 yield {"type": "log", "message": "[!] Tool 'dnsx' is not installed in WSL. Skipping DNS resolution."}
                 yield {
                     "type": "stage_skipped",
@@ -892,11 +1112,28 @@ class UnifiedDiscoveryProvider(BaseProvider):
             if dns_resolution_executed:
                 yield timing("dns_resolution", dns_resolution_started)
 
+            yield _checkpoint_event(
+                "dns_resolution",
+                dns_resolution_status,
+                restored_duration("dns_resolution") if done("dns_resolution") else (
+                    time.monotonic() - dns_resolution_started if dns_resolution_executed else None
+                ),
+                locals(),
+                is_new_path,
+                target_type,
+            )
+
             # ================================================================
             # OPT-IN: Root Domain Expansion (Suggestions only)
             # ================================================================
-            enable_root_exp = bool((project_config or {}).get("enable_root_expansion", False))
-            if enable_root_exp:
+            early_phases_done = resume_mode and done("dns_resolution")
+            enable_root_exp = bool((project_config or {}).get("enable_root_expansion", False)) and not early_phases_done
+            if early_phases_done:
+                yield {
+                    "type": "log",
+                    "message": "[*] Resume: root domain expansion already passed; skipping.",
+                }
+            elif enable_root_exp:
                 yield {"type": "log", "message": "========== Root Domain Expansion (Opt-in) =========="}
                 root_exp = RootExpansionProvider(
                     project_id=str((project_config or {}).get("project_id") or ""),
@@ -914,22 +1151,45 @@ class UnifiedDiscoveryProvider(BaseProvider):
             # ================================================================
             # SUB-PHASE 2B: Cloud Bucket Enumeration (Phase 8.3, opt-in, deep only)
             # ================================================================
-            cloud_provider = CloudEnumProvider()
-            async for event in cloud_provider.enumerate(
-                seed_domains,
-                scan_mode=scan_mode,
-                project_config=project_config,
-                scope=scope_config,
-            ):
-                if event.get("type") == "scan_summary" and event.get("provider") == "cloud_enum":
-                    cloud_buckets_found = event.get("count", 0)
-                yield event
+            if early_phases_done:
+                cloud_buckets_found = int(restored("cloud_buckets_found", cloud_buckets_found) or 0)
+                yield {
+                    "type": "log",
+                    "message": "[*] Resume: cloud bucket enumeration already passed; skipping.",
+                }
+            else:
+                cloud_provider = CloudEnumProvider()
+                async for event in cloud_provider.enumerate(
+                    seed_domains,
+                    scan_mode=scan_mode,
+                    project_config=project_config,
+                    scope=scope_config,
+                ):
+                    if event.get("type") == "scan_summary" and event.get("provider") == "cloud_enum":
+                        cloud_buckets_found = event.get("count", 0)
+                    yield event
 
             # ================================================================
             # PHASE 3: Subdomain Takeover Cross-Check (Subzy + Nuclei + dnsReaper)
             # ================================================================
             takeover_started = time.monotonic()
-            if unique_resolved:
+            takeover_elapsed: Optional[float] = None
+            takeover_status = "completed"
+            if done("takeover_crosscheck"):
+                takeover_status = restored_status("takeover_crosscheck")
+                takeover_elapsed = restored_duration("takeover_crosscheck")
+                subzy_vulnerable = int(restored("subzy_vulnerable", 0) or 0)
+                yield {
+                    "type": "log",
+                    "message": "[*] Resume: takeover cross-check already completed; skipping.",
+                }
+                yield {
+                    "type": "scan_summary",
+                    "provider": "subzy",
+                    "status": "completed",
+                    "count": subzy_vulnerable,
+                }
+            elif unique_resolved:
                 takeover_checker = TakeoverCrossCheckProvider(cnames_map=dns_cnames)
                 async for event in takeover_checker.check_takeovers(unique_resolved):
                     if event.get("type") == "scan_summary" and event.get("provider") == "takeover_crosscheck":
@@ -944,7 +1204,9 @@ class UnifiedDiscoveryProvider(BaseProvider):
                 }
                 yield {"type": "log", "message": "[√] Provider subzy completed"}
                 yield timing("takeover_crosscheck", takeover_started)
+                takeover_elapsed = time.monotonic() - takeover_started
             else:
+                takeover_status = "skipped"
                 yield {
                     "type": "stage_skipped",
                     "stage": "Subdomain Takeover Cross-Check",
@@ -953,107 +1215,17 @@ class UnifiedDiscoveryProvider(BaseProvider):
                 }
                 yield {"type": "scan_summary", "provider": "subzy", "status": "SKIPPED", "count": 0, "reason": "no_eligible_hosts"}
 
-        # ================================================================
-        # PHASE 4: Port Scanning (Naabu)
-        #   Baseline is always top-1000; the wide switch upgrades to port_range.
-        # ================================================================
-        port_scan_started = time.monotonic()
+            yield _checkpoint_event(
+                "takeover_crosscheck",
+                takeover_status,
+                takeover_elapsed,
+                locals(),
+                is_new_path,
+                target_type,
+            )
 
-        naabu_hosts_with_ports = 0
-        naabu_open_ports = 0
-        
-        skip_naabu = is_new_path and target_type in ("URL", "HOST_PORT")
-
-        if skip_naabu:
-            yield {"type": "log", "message": "Skipping Port Scanning (Naabu)"}
-            yield {
-                "type": "stage_skipped",
-                "stage": "Port Scanning (naabu)",
-                "tool": "naabu",
-                "reason": "no_eligible_targets",
-            }
-            yield {
-                "type": "scan_summary",
-                "provider": "naabu",
-                "status": "SKIPPED",
-                "reason": "no_eligible_targets",
-            }
-            yield {"type": "log", "message": "[!] Provider naabu skipped"}
-        elif not is_available("naabu"):
-            yield {"type": "log", "message": "[!] Tool 'naabu' is not installed in WSL. Skipping port scan."}
-            yield {
-                "type": "stage_skipped",
-                "stage": "Port Scanning (naabu)",
-                "tool": "naabu",
-                "reason": "tool_missing: naabu",
-            }
-            yield {
-                "type": "scan_summary",
-                "provider": "naabu",
-                "status": "SKIPPED",
-                "count": 0,
-                "reason": "tool_missing: naabu",
-            }
-            yield {"type": "log", "message": "[!] Provider naabu skipped"}
-        else:
-            # Filter scope before Naabu
-            unique_resolved, scope_events = check_and_filter_scope(unique_resolved, "Phase 4: Naabu Port Scan")
-            for ev in scope_events:
-                yield ev
-
-            # Identify hosts behind CDNs to exclude from wide port scans
-            cdn_excluded_hosts = {}
-            if wide_port_scan_enabled:
-                for h, cnames in dns_cnames.items():
-                    cname_str = " ".join(cnames).lower()
-                    for cdn_name, pattern in [
-                        ("Cloudflare", "cloudflare"),
-                        ("CloudFront", "cloudfront"),
-                        ("Akamai", "akamai"),
-                        ("Fastly", "fastly"),
-                        ("Imperva", "incap"),
-                        ("Sucuri", "sucuri"),
-                    ]:
-                        if pattern in cname_str:
-                            cdn_excluded_hosts[h] = f"Host has {cdn_name} CNAME ({cnames[0]}) - wide port scan skipped to protect IP reputation"
-                            break
-
-            if unique_resolved:
-                naabu_provider = NaabuProvider()
-                async for event in self._run_phase(
-                    naabu_provider,
-                    unique_resolved,
-                    "Naabu Port Scan",
-                    time_cap_seconds=phase_time_cap(phase_switches, "wide_port_scan") if wide_port_scan_enabled else None,
-                    tool_name="naabu",
-                    rate_limit=get_tool_rl("naabu"),
-                    scan_mode="deep" if wide_port_scan_enabled else "fast",
-                    port_range=project_config.get("port_range") if wide_port_scan_enabled else None,
-                    cdn_excluded_hosts=cdn_excluded_hosts,
-                    nmap_options=project_config.get("nmap_options"),
-                ):
-                    if event.get("type") == "scan_summary":
-                        naabu_hosts_with_ports = event.get("hosts_with_open_ports", 0)
-                        naabu_open_ports       = event.get("open_ports", 0)
-                    yield event
-
-                yield {
-                    "type": "scan_summary",
-                    "provider": "naabu",
-                    "status": "completed",
-                    "count": naabu_open_ports
-                }
-                yield {"type": "log", "message": "[√] Provider naabu completed"}
-                yield timing("port_scanning", port_scan_started)
-            else:
-                yield {"type": "log", "message": "[*] No targets in scope for Naabu."}
-                yield {
-                    "type": "stage_skipped",
-                    "stage": "Port Scanning (naabu)",
-                    "tool": "naabu",
-                    "reason": "no_eligible_targets",
-                }
-                yield {"type": "scan_summary", "provider": "naabu", "status": "SKIPPED", "count": 0, "reason": "no_eligible_targets"}
+        # Port scanning is not part of the automated pipeline; it is available
+        # on demand through targeted port-scan runs.
 
         # ================================================================
         # PHASE 5: HTTP Probing (HTTPX)
@@ -1084,7 +1256,23 @@ class UnifiedDiscoveryProvider(BaseProvider):
         await check_job_status()
 
         http_probing_executed = False
-        if not unique_resolved:
+        http_completed = done("http_probing")
+        if http_completed:
+            live_hosts = int(restored("live_hosts", 0) or 0)
+            live_host_targets = list(restored("live_host_targets", []))
+            live_host_urls = list(restored("live_host_urls", []))
+            host_to_live_url = dict(restored("host_to_live_url", {}))
+            all_live_assets = [
+                asset for asset in restored("all_live_assets", []) if isinstance(asset, dict)
+            ]
+            yield {
+                "type": "log",
+                "message": (
+                    f"[*] Resume: HTTP probing already completed "
+                    f"({live_hosts} live hosts restored); skipping HTTPX."
+                ),
+            }
+        elif not unique_resolved:
             yield {"type": "log", "message": "[*] No in-scope targets for HTTP probing."}
             yield {
                 "type": "stage_skipped",
@@ -1170,9 +1358,23 @@ class UnifiedDiscoveryProvider(BaseProvider):
         if http_probing_executed:
             yield timing("http_probing", http_probing_started)
 
+        yield _checkpoint_event(
+            "http_probing",
+            restored_status("http_probing") if http_completed else (
+                "completed" if http_probing_executed else "skipped"
+            ),
+            restored_duration("http_probing") if http_completed else (
+                time.monotonic() - http_probing_started if http_probing_executed else None
+            ),
+            locals(),
+            is_new_path,
+            target_type,
+        )
+
         # ================================================================
         # PHASE 5B: Host Clustering & WAF Detection
         # ================================================================
+        clustering_started = time.monotonic()
         yield {"type": "log", "message": f"\n========== Host Clustering & WAF Analysis =========="}
 
         from app.services.clustering import cluster_live_hosts
@@ -1213,6 +1415,7 @@ class UnifiedDiscoveryProvider(BaseProvider):
             }
 
         # WAF Detection & Rate reduction tracking
+        clustering_completed = done("host_clustering")
         waf_detected_hosts = set()
         for a in all_live_assets:
             if not a:
@@ -1220,8 +1423,15 @@ class UnifiedDiscoveryProvider(BaseProvider):
             if (a.get("cdn_waf") or {}).get("is_waf"):
                 if a.get("domain"):
                     waf_detected_hosts.add(a.get("domain"))
+        if clustering_completed:
+            waf_detected_hosts = set(restored("waf_detected_hosts", []))
 
-        if is_available("wafw00f"):
+        if clustering_completed:
+            yield {
+                "type": "log",
+                "message": "[*] Resume: WAF detection already completed; skipping wafw00f.",
+            }
+        elif is_available("wafw00f"):
             wafw00f_targets = [u for u in live_host_urls if any(d in u for d in rep_domains)][:15]
             if wafw00f_targets:
                 waf_provider = Wafw00fProvider()
@@ -1245,6 +1455,15 @@ class UnifiedDiscoveryProvider(BaseProvider):
         unique_live_hosts = sorted({h for h in active_candidate_hosts if _is_valid(h)})
         unique_live_urls = sorted({host_to_live_url[h] for h in unique_live_hosts if h in host_to_live_url})
 
+        yield _checkpoint_event(
+            "host_clustering",
+            restored_status("host_clustering") if clustering_completed else "completed",
+            restored_duration("host_clustering") if clustering_completed else (time.monotonic() - clustering_started),
+            locals(),
+            is_new_path,
+            target_type,
+        )
+
         # ================================================================
         # SUB-PHASE 5B: Priority Content & API Discovery (FFUF + API Surface)
         # ================================================================
@@ -1264,7 +1483,23 @@ class UnifiedDiscoveryProvider(BaseProvider):
         for ev in scope_ev_p:
             yield ev
 
-        if priority_targets:
+        content_discovery_phase_started = time.monotonic()
+        content_discovery_completed = done("content_discovery")
+        if content_discovery_completed:
+            all_ffuf_urls = list(restored("all_ffuf_urls", []))
+            all_api_spec_urls = list(restored("all_api_spec_urls", []))
+            ffuf_paths_discovered = int(restored("ffuf_paths_discovered", 0) or 0)
+            api_specs_discovered = int(restored("api_specs_discovered", 0) or 0)
+            graphql_endpoints_discovered = int(restored("graphql_endpoints_discovered", 0) or 0)
+            graphql_urls = list(restored("graphql_urls", graphql_urls))
+            yield {
+                "type": "log",
+                "message": (
+                    f"[*] Resume: content/API discovery already completed "
+                    f"({len(all_ffuf_urls)} content URLs, {len(all_api_spec_urls)} API specs restored); skipping."
+                ),
+            }
+        elif priority_targets:
             # 1. FFUF Content Discovery (switch-gated)
             if not ffuf_enabled:
                 yield {
@@ -1346,7 +1581,7 @@ class UnifiedDiscoveryProvider(BaseProvider):
 
         # Store response bodies for the live content/API hits we just found.
         # Bounded and filtered by status/content type; failures are non-fatal.
-        if (all_ffuf_urls or all_api_spec_urls) and project_config.get("project_id"):
+        if (all_ffuf_urls or all_api_spec_urls) and project_config.get("project_id") and not content_discovery_completed:
             body_urls = list(dict.fromkeys([*all_ffuf_urls, *all_api_spec_urls]))
             if body_urls:
                 auto_limit = max(1, min(int(project_config.get("body_storage_auto_limit") or 30), 100))
@@ -1381,6 +1616,17 @@ class UnifiedDiscoveryProvider(BaseProvider):
                         "type": "log",
                         "message": f"[!] Automatic body storage failed: {body_exc} (non-fatal)",
                     }
+
+        yield _checkpoint_event(
+            "content_discovery",
+            restored_status("content_discovery") if content_discovery_completed else "completed",
+            restored_duration("content_discovery") if content_discovery_completed else (
+                time.monotonic() - content_discovery_phase_started
+            ),
+            locals(),
+            is_new_path,
+            target_type,
+        )
 
         # Scope filter before crawlers
         unique_live_hosts, scope_ev_h = check_and_filter_scope(unique_live_hosts, "Phase 6: Crawlers (Hosts)")
@@ -1425,9 +1671,25 @@ class UnifiedDiscoveryProvider(BaseProvider):
             finally:
                 await event_queue.put((label, "__done__"))
 
+        crawlers_completed = done("crawlers")
         crawlers_started = time.monotonic()
 
-        if unique_live_urls:
+        if crawlers_completed:
+            all_katana_urls = list(restored("all_katana_urls", []))
+            all_gau_urls = list(restored("all_gau_urls", []))
+            all_waymore_urls = list(restored("all_waymore_urls", []))
+            all_js_files = list(restored("all_js_files", []))
+            katana_hosts_scanned = int(restored("katana_hosts_scanned", 0) or 0)
+            katana_urls_discovered = int(restored("katana_urls_discovered", 0) or 0)
+            yield {
+                "type": "log",
+                "message": (
+                    f"[*] Resume: crawling already completed "
+                    f"({len(all_katana_urls)} katana, {len(all_gau_urls)} gau, "
+                    f"{len(all_waymore_urls)} waymore, {len(all_js_files)} JS URLs restored); skipping."
+                ),
+            }
+        elif unique_live_urls:
             # Katana
             if not is_available("katana"):
                 yield {"type": "log", "message": "[!] Tool 'katana' is not installed in WSL. Skipping web crawl."}
@@ -1487,6 +1749,7 @@ class UnifiedDiscoveryProvider(BaseProvider):
         active_tasks = len(tasks)
 
         while active_tasks > 0 or not event_queue.empty():
+
             try:
                 label, event = await asyncio.wait_for(event_queue.get(), timeout=0.2)
             except asyncio.TimeoutError:
@@ -1561,6 +1824,19 @@ class UnifiedDiscoveryProvider(BaseProvider):
         if crawlers_executed:
             yield timing("crawlers", crawlers_started)
 
+        yield _checkpoint_event(
+            "crawlers",
+            restored_status("crawlers") if crawlers_completed else (
+                "completed" if crawlers_executed else "skipped"
+            ),
+            restored_duration("crawlers") if crawlers_completed else (
+                time.monotonic() - crawlers_started if crawlers_executed else None
+            ),
+            locals(),
+            is_new_path,
+            target_type,
+        )
+
         # ================================================================
         # PHASE 6B: JS Analysis (Phase 8.1)
         #   SHA-256 hashing + source maps + jsluice/xnLinkFinder (LinkFinder fallback)
@@ -1579,8 +1855,32 @@ class UnifiedDiscoveryProvider(BaseProvider):
         js_analysis_executed = bool(all_js_files) and bool(
             (phase8_cfg.get("js_analysis") or {}).get("enabled", True)
         )
+        js_analysis_completed = done("js_analysis")
 
-        if all_js_files:
+        if js_analysis_completed:
+            js_analysis_executed = False
+            all_js_files = list(restored("all_js_files", all_js_files))
+            all_linkfinder_urls = list(restored("all_linkfinder_urls", []))
+            js_endpoint_parents = [
+                tuple(pair)
+                for pair in restored("js_endpoint_parents", [])
+                if isinstance(pair, (list, tuple)) and len(pair) == 2
+            ]
+            js_analysis_files = [
+                item for item in restored("js_analysis_files", []) if isinstance(item, dict)
+            ]
+            js_analysis_endpoints = int(restored("js_analysis_endpoints", 0) or 0)
+            linkfinder_endpoints = int(
+                restored("linkfinder_endpoints", js_analysis_endpoints) or 0
+            )
+            yield {
+                "type": "log",
+                "message": (
+                    f"[*] Resume: JS analysis already completed "
+                    f"({js_analysis_endpoints} endpoints, {len(all_linkfinder_urls)} URLs restored); skipping."
+                ),
+            }
+        elif all_js_files:
             js_provider = JsAnalysisProvider()
             async for event in js_provider.analyze(
                 all_js_files,
@@ -1631,6 +1931,19 @@ class UnifiedDiscoveryProvider(BaseProvider):
             yield {"type": "log", "message": "[!] Provider js_analysis skipped"}
         if js_analysis_executed:
             yield timing("js_analysis", js_analysis_started)
+
+        yield _checkpoint_event(
+            "js_analysis",
+            restored_status("js_analysis") if js_analysis_completed else (
+                "completed" if (js_analysis_executed or all_js_files) else "skipped"
+            ),
+            restored_duration("js_analysis") if js_analysis_completed else (
+                time.monotonic() - js_analysis_started if js_analysis_executed else None
+            ),
+            locals(),
+            is_new_path,
+            target_type,
+        )
 
         # ================================================================
         # PHASE 7: URL Merge Engine & Normalisation
@@ -1707,12 +2020,28 @@ class UnifiedDiscoveryProvider(BaseProvider):
         if merged_raw_list:
             yield timing("url_merge", url_merge_started)
 
+        url_merge_completed = done("url_merge")
+        if url_merge_completed:
+            uro_normalised_urls = list(
+                restored("uro_normalised_urls", uro_normalised_urls)
+            )
+            uro_removed = int(restored("uro_removed", uro_removed) or 0)
+            yield {
+                "type": "log",
+                "message": (
+                    f"[*] Resume: URL merge/normalisation already completed "
+                    f"({len(uro_normalised_urls)} URLs restored); skipping historical probing."
+                ),
+            }
+
         # ================================================================
         # HISTORICAL URL PROBING (HTTPX -mc 200,301,302,401,403)
         # ================================================================
         all_historical_raw = set(all_gau_urls) | set(all_waymore_urls)
         live_crawled_raw = set(all_katana_urls) | set(all_ffuf_urls) | set(all_api_spec_urls) | set(all_linkfinder_urls)
-        historical_to_probe = [u for u in uro_normalised_urls if u in all_historical_raw and u not in live_crawled_raw]
+        historical_to_probe = [] if url_merge_completed else [
+            u for u in uro_normalised_urls if u in all_historical_raw and u not in live_crawled_raw
+        ]
 
         if historical_to_probe:
             dead_historical_urls = set()
@@ -1838,6 +2167,22 @@ class UnifiedDiscoveryProvider(BaseProvider):
                     "message": f"[!] API URL classification failed: {api_exc} (non-fatal)",
                 }
 
+        if url_merge_completed:
+            cloud_screenshot_urls = list(
+                restored("cloud_screenshot_urls", cloud_screenshot_urls)
+            )
+
+        yield _checkpoint_event(
+            "url_merge",
+            restored_status("url_merge") if url_merge_completed else "completed",
+            restored_duration("url_merge") if url_merge_completed else (
+                time.monotonic() - url_merge_started
+            ),
+            locals(),
+            is_new_path,
+            target_type,
+        )
+
         # ================================================================
         # PHASE 7D: Visual Verification (GoWitness)
         #   Runs after URL merge/uro so screenshots cover the highest-value
@@ -1845,7 +2190,24 @@ class UnifiedDiscoveryProvider(BaseProvider):
         # ================================================================
         screenshot_started = time.monotonic()
         screenshot_executed = False
-        if not screenshots_enabled:
+        screenshots_completed = done("screenshots")
+        if screenshots_completed:
+            gowitness_screenshots = int(restored("gowitness_screenshots", 0) or 0)
+            screenshot_targets = list(restored("screenshot_targets", []))
+            yield {
+                "type": "log",
+                "message": (
+                    f"[*] Resume: screenshots already completed "
+                    f"({gowitness_screenshots} screenshots restored); skipping."
+                ),
+            }
+            yield {
+                "type": "scan_summary",
+                "provider": "gowitness",
+                "status": "completed",
+                "count": gowitness_screenshots,
+            }
+        elif not screenshots_enabled:
             yield {"type": "log", "message": "[!] GoWitness screenshots disabled by project switch."}
             yield {"type": "stage_skipped", "stage": "Screenshots (gowitness)", "tool": "gowitness", "reason": "switch: screenshots disabled"}
             yield {"type": "scan_summary", "provider": "gowitness", "status": "SKIPPED", "count": 0}
@@ -1935,28 +2297,82 @@ class UnifiedDiscoveryProvider(BaseProvider):
         if screenshot_executed:
             yield timing("screenshots", screenshot_started)
 
+        yield _checkpoint_event(
+            "screenshots",
+            restored_status("screenshots") if screenshots_completed else (
+                "completed" if screenshot_executed else "skipped"
+            ),
+            restored_duration("screenshots") if screenshots_completed else (
+                time.monotonic() - screenshot_started if screenshot_executed else None
+            ),
+            locals(),
+            is_new_path,
+            target_type,
+        )
+
         # ================================================================
         # PHASE 7C: Secret Scanning (Phase 8.2)
         #   Scans only stored in-scope response/JS bodies; values are masked.
         # ================================================================
-        secrets_provider = SecretsProvider()
-        async for event in secrets_provider.scan(
-            seed_domains,
-            scan_mode=scan_mode,
-            project_config=project_config,
-            extra_files=js_analysis_files,
-            scope=scope_config,
-        ):
-            if event.get("type") == "scan_summary" and event.get("provider") == "secrets":
-                secrets_found = event.get("count", 0)
-            yield event
+        secret_scan_completed = done("secret_scan")
+        if secret_scan_completed:
+            secrets_found = int(restored("secrets_found", 0) or 0)
+            yield {
+                "type": "log",
+                "message": (
+                    f"[*] Resume: secret scanning already completed "
+                    f"({secrets_found} secret(s) restored); skipping."
+                ),
+            }
+            yield {
+                "type": "scan_summary",
+                "provider": "secrets",
+                "status": "completed",
+                "count": secrets_found,
+            }
+        else:
+            secrets_provider = SecretsProvider()
+            async for event in secrets_provider.scan(
+                seed_domains,
+                scan_mode=scan_mode,
+                project_config=project_config,
+                extra_files=js_analysis_files,
+                scope=scope_config,
+            ):
+                if event.get("type") == "scan_summary" and event.get("provider") == "secrets":
+                    secrets_found = event.get("count", 0)
+                yield event
+
+        yield _checkpoint_event(
+            "secret_scan",
+            restored_status("secret_scan") if secret_scan_completed else "completed",
+            restored_duration("secret_scan") if secret_scan_completed else None,
+            locals(),
+            is_new_path,
+            target_type,
+        )
 
         # ================================================================
         # SUB-PHASE 6C: Parameter Discovery (Arjun / x8 - switch-gated)
         # ================================================================
         all_param_urls: List[str] = []
         params_discovered = 0
-        if not param_discovery_enabled:
+        param_discovery_phase_started = time.monotonic()
+        param_discovery_completed = done("param_discovery")
+        if param_discovery_completed:
+            all_param_urls = list(restored("all_param_urls", []))
+            params_discovered = int(restored("params_discovered", 0) or 0)
+            uro_normalised_urls = list(
+                restored("uro_normalised_urls", uro_normalised_urls)
+            )
+            yield {
+                "type": "log",
+                "message": (
+                    f"[*] Resume: parameter discovery already completed "
+                    f"({params_discovered} parameterized URL(s) restored); skipping."
+                ),
+            }
+        elif not param_discovery_enabled:
             yield {"type": "log", "message": "[!] Parameter discovery disabled by project switch."}
             yield {"type": "stage_skipped", "stage": "Parameter Discovery (arjun)", "tool": "arjun", "reason": "switch: param_discovery disabled"}
             yield {"type": "scan_summary", "provider": "arjun", "status": "SKIPPED", "count": 0}
@@ -2015,6 +2431,19 @@ class UnifiedDiscoveryProvider(BaseProvider):
             }
             yield {"type": "scan_summary", "provider": "arjun", "status": "SKIPPED", "count": 0, "reason": "no_eligible_urls"}
 
+        yield _checkpoint_event(
+            "param_discovery",
+            restored_status("param_discovery") if param_discovery_completed else (
+                "completed" if (param_discovery_enabled and uro_normalised_urls) else "skipped"
+            ),
+            restored_duration("param_discovery") if param_discovery_completed else (
+                time.monotonic() - param_discovery_phase_started
+            ),
+            locals(),
+            is_new_path,
+            target_type,
+        )
+
         # ================================================================
         # PHASE 8: URL Classification (GF)
         # ================================================================
@@ -2024,11 +2453,24 @@ class UnifiedDiscoveryProvider(BaseProvider):
         ENDPOINT_SCAN_CATEGORIES = {"xss", "sqli", "ssrf", "lfi", "ssti", "idor", "redirect", "rce"}
         gf_endpoint_urls: List[str] = []
         gf_seen_endpoint_urls: set = set()
-        
+
         gf_xss_urls: List[str] = []
         gf_redirect_urls: List[str] = []
+        gf_completed = done("gf")
 
-        if uro_normalised_urls:
+        if gf_completed:
+            gf_classified = int(restored("gf_classified", 0) or 0)
+            gf_endpoint_urls = list(restored("gf_endpoint_urls", []))
+            gf_xss_urls = list(restored("gf_xss_urls", []))
+            gf_redirect_urls = list(restored("gf_redirect_urls", []))
+            yield {
+                "type": "log",
+                "message": (
+                    f"[*] Resume: GF classification already completed "
+                    f"({gf_classified} URLs classified, {len(gf_endpoint_urls)} endpoints restored); skipping."
+                ),
+            }
+        elif uro_normalised_urls:
             if not is_available("gf"):
                 yield {"type": "log", "message": "[!] Tool 'gf' is not installed in WSL. Skipping URL classification."}
                 yield {"type": "stage_skipped", "stage": "URL Classification (gf)", "tool": "gf", "reason": "tool_missing: gf"}
@@ -2069,16 +2511,30 @@ class UnifiedDiscoveryProvider(BaseProvider):
         if gf_executed:
             yield timing("gf", gf_started)
 
+        yield _checkpoint_event(
+            "gf",
+            restored_status("gf") if gf_completed else (
+                "completed" if (gf_executed or gf_endpoint_urls) else "skipped"
+            ),
+            restored_duration("gf") if gf_completed else (
+                time.monotonic() - gf_started if gf_executed else None
+            ),
+            locals(),
+            is_new_path,
+            target_type,
+        )
+
         # ================================================================
         # PHASE 9: Concurrent Vulnerability Scans (Nuclei, Dalfox, OpenRedirex)
         # ================================================================
         vuln_scan_started = time.monotonic()
         yield {"type": "log", "message": "\n========== Vulnerability Scanning =========="}
-        
+
         nuclei_host_findings = 0
         nuclei_endpoint_findings = 0
         dalfox_findings = 0
         openredirex_findings = 0
+        vuln_scan_completed = done("vulnerability_scan")
         
         host_scan_targets: List[str] = list(dict.fromkeys(unique_live_urls)) if unique_live_urls else []
         
@@ -2116,7 +2572,7 @@ class UnifiedDiscoveryProvider(BaseProvider):
         oast_token = str(oast_cfg.get("token") or "")
         oast_callback_url = ""
 
-        if scan_profile != "recon" and bool(oast_cfg.get("enabled", False)):
+        if scan_profile != "recon" and bool(oast_cfg.get("enabled", False)) and not vuln_scan_completed:
             interactsh_path = OASTSession.resolve_tool()
             if not interactsh_path:
                 yield {"type": "log", "message": "[!] OAST enabled but interactsh-client is not installed. Continuing without blind callbacks."}
@@ -2157,7 +2613,7 @@ class UnifiedDiscoveryProvider(BaseProvider):
         else:
             yield {"type": "log", "message": "[*] OAST disabled for this project."}
 
-        if scan_profile != "recon" and bool(nuclei_options.get("update_templates", False)):
+        if scan_profile != "recon" and bool(nuclei_options.get("update_templates", False)) and not vuln_scan_completed:
             if is_tool_available("nuclei"):
                 async for event in NucleiProvider().update_templates():
                     yield event
@@ -2212,7 +2668,21 @@ class UnifiedDiscoveryProvider(BaseProvider):
         scan_tasks = []
 
         # Per-phase switch + scan profile both gate active scanners.
-        if not active_scanners_enabled:
+        if vuln_scan_completed:
+            nuclei_host_findings = int(restored("nuclei_host_findings", 0) or 0)
+            nuclei_endpoint_findings = int(restored("nuclei_endpoint_findings", 0) or 0)
+            dalfox_findings = int(restored("dalfox_findings", 0) or 0)
+            openredirex_findings = int(restored("openredirex_findings", 0) or 0)
+            oast_interactions = int(restored("oast_interactions", 0) or 0)
+            yield {
+                "type": "log",
+                "message": (
+                    "[*] Resume: vulnerability scanning already completed "
+                    f"({nuclei_host_findings + nuclei_endpoint_findings + dalfox_findings + openredirex_findings} "
+                    "findings restored); skipping."
+                ),
+            }
+        elif not active_scanners_enabled:
             if scan_profile == "recon":
                 skip_reason = "profile: recon"
                 yield {"type": "log", "message": "[*] Scan profile: 'recon' active. Skipping active vulnerability passes (Nuclei Host, Nuclei Endpoint, Dalfox, OpenRedirex)."}
@@ -2470,13 +2940,37 @@ class UnifiedDiscoveryProvider(BaseProvider):
         if vuln_scan_executed:
             yield timing("vulnerability_scan", vuln_scan_started)
 
+        yield _checkpoint_event(
+            "vulnerability_scan",
+            restored_status("vulnerability_scan") if vuln_scan_completed else (
+                "completed" if vuln_scan_executed else "skipped"
+            ),
+            restored_duration("vulnerability_scan") if vuln_scan_completed else (
+                time.monotonic() - vuln_scan_started if vuln_scan_executed else None
+            ),
+            locals(),
+            is_new_path,
+            target_type,
+        )
+
         # ================================================================
         # PHASE 9B: Tech-Aware Routing (Phase 8.6)
         # ================================================================
         tech_routing_started = time.monotonic()
         tech_routing_executed = False
         tech_routing_cfg = phase8_cfg.get("tech_routing") or {}
-        if active_scanners_enabled and scan_profile != "recon" and bool(tech_routing_cfg.get("enabled", True)):
+        tech_routing_completed = done("tech_routing")
+        if tech_routing_completed:
+            tech_routing_findings = int(restored("tech_routing_findings", 0) or 0)
+            wpscan_findings = int(restored("wpscan_findings", 0) or 0)
+            yield {
+                "type": "log",
+                "message": (
+                    f"[*] Resume: tech-aware routing already completed "
+                    f"({tech_routing_findings + wpscan_findings} findings restored); skipping."
+                ),
+            }
+        elif active_scanners_enabled and scan_profile != "recon" and bool(tech_routing_cfg.get("enabled", True)):
             max_per_tech = int(tech_routing_cfg.get("max_hosts_per_tech", 25) or 25)
             tech_targets: Dict[str, List[str]] = defaultdict(list)
             wordpress_urls: List[str] = []
@@ -2581,6 +3075,19 @@ class UnifiedDiscoveryProvider(BaseProvider):
         if tech_routing_executed:
             yield timing("tech_routing", tech_routing_started)
 
+        yield _checkpoint_event(
+            "tech_routing",
+            restored_status("tech_routing") if tech_routing_completed else (
+                "completed" if tech_routing_executed else "skipped"
+            ),
+            restored_duration("tech_routing") if tech_routing_completed else (
+                time.monotonic() - tech_routing_started if tech_routing_executed else None
+            ),
+            locals(),
+            is_new_path,
+            target_type,
+        )
+
         nuclei_findings_count = nuclei_host_findings + nuclei_endpoint_findings
         total_security_findings = (
             nuclei_findings_count + dalfox_findings + openredirex_findings
@@ -2607,7 +3114,6 @@ class UnifiedDiscoveryProvider(BaseProvider):
             f"    API Specs Found    : {api_specs_discovered}\n"
             f"    GraphQL Endpoints  : {graphql_endpoints_discovered}\n"
             f"    Discovered Params  : {params_discovered}\n"
-            f"    Naabu Open Ports   : {naabu_open_ports} across {naabu_hosts_with_ports} hosts\n"
             f"    Katana URLs        : {katana_urls_discovered} (crawled {katana_hosts_scanned} hosts)\n"
             f"    GAU Historical URLs: {len(all_gau_urls)}\n"
             f"    Waymore Hist. URLs : {len(all_waymore_urls)}\n"
@@ -2646,8 +3152,6 @@ class UnifiedDiscoveryProvider(BaseProvider):
             "api_specs_discovered":        api_specs_discovered,
             "graphql_endpoints_discovered": graphql_endpoints_discovered,
             "params_discovered":           params_discovered,
-            "naabu_hosts_with_open_ports": naabu_hosts_with_ports,
-            "naabu_open_ports":            naabu_open_ports,
             "katana_hosts_scanned":        katana_hosts_scanned,
             "katana_urls_discovered":      katana_urls_discovered,
             "historical_urls":             len(all_gau_urls),

@@ -248,6 +248,11 @@ class JobResponse(JobBase):
     executed_phases: Optional[List[str]] = None
     skipped_phases: Optional[List[Dict[str, Any]]] = None
     phase_durations: Optional[List[Dict[str, Any]]] = None
+    # Phase checkpoint / resume fields
+    checkpoint: Optional[Dict[str, Any]] = None
+    resumed_from_phase: Optional[str] = None
+    resumed_at: Optional[datetime] = None
+    resume_count: Optional[int] = None
 
     class Config:
         from_attributes = True

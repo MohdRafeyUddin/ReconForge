@@ -18,7 +18,6 @@ PHASE_SWITCH_DEFAULTS: Dict[str, Dict[str, Any]] = {
     "waymore": {"enabled": False, "time_cap_seconds": 240},
     "ffuf": {"enabled": False, "time_cap_seconds": 600},
     "param_discovery": {"enabled": False, "time_cap_seconds": 300},
-    "wide_port_scan": {"enabled": False, "time_cap_seconds": 600},
     "active_scanners": {"enabled": False, "time_cap_seconds": 900},
     "screenshots": {"enabled": False, "time_cap_seconds": 300},
 }

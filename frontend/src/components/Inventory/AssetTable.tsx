@@ -374,9 +374,6 @@ export const AssetTable: React.FC<AssetTableProps> = ({
       } else if (sortField === "ip") {
         aVal = a.metadata?.ip || a.metadata?.ip_address || a.metadata?.dnsx?.a?.[0] || "";
         bVal = b.metadata?.ip || b.metadata?.ip_address || b.metadata?.dnsx?.a?.[0] || "";
-      } else if (sortField === "ports") {
-        aVal = (a.open_ports?.length ? a.open_ports : a.metadata?.open_ports || []).length;
-        bVal = (b.open_ports?.length ? b.open_ports : b.metadata?.open_ports || []).length;
       }
       if (aVal < bVal) return sortAsc ? -1 : 1;
       if (aVal > bVal) return sortAsc ? 1 : -1;
@@ -630,7 +627,7 @@ export const AssetTable: React.FC<AssetTableProps> = ({
 
   const inventoryTabs: { id: InventoryTab; label: string; count?: number }[] = [
     { id: "assets", label: "Assets", count: filteredAssets.length },
-    { id: "dns", label: "DNS", count: dnsRecords.length },
+    { id: "dns", label: "DNS", count: dnsRecords.filter((record) => String(record.status || "").toLowerCase() === "live").length },
     { id: "takeovers", label: "Takeovers", count: takeoverRecords.length },
     { id: "content_discovery", label: "Content Discovery", count: contentDiscoveryList.length },
     { id: "api_endpoints", label: "API" },
@@ -1163,13 +1160,12 @@ export const AssetTable: React.FC<AssetTableProps> = ({
               <th className="p-4 cursor-pointer hover:text-cyber-accent select-none" onClick={() => handleSort("domain")}>Asset / URL {sortField === "domain" ? (sortAsc ? "▲" : "▼") : ""}</th>
               <th className="p-4 cursor-pointer hover:text-cyber-accent select-none" onClick={() => handleSort("status")}>Status & Code {sortField === "status" ? (sortAsc ? "▲" : "▼") : ""}</th>
               <th className="p-4 cursor-pointer hover:text-cyber-accent select-none" onClick={() => handleSort("ip")}>IP Address {sortField === "ip" ? (sortAsc ? "▲" : "▼") : ""}</th>
-              <th className="p-4 cursor-pointer hover:text-cyber-accent select-none" onClick={() => handleSort("ports")}>Open Ports {sortField === "ports" ? (sortAsc ? "▲" : "▼") : ""}</th>
             </tr>
           </thead>
           <tbody>
             {filteredAssets.length === 0 ? (
               <tr>
-                <td colSpan={5} className="p-8 text-center text-slate-500 uppercase tracking-widest font-mono">
+                <td colSpan={4} className="p-8 text-center text-slate-500 uppercase tracking-widest font-mono">
                   No assets match current criteria
                 </td>
               </tr>
@@ -1183,16 +1179,11 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                   asset.metadata?.dnsx?.aaaa?.[0] ||
                   (asset as any).resolved_ip ||
                   "—";
-                const assetPorts: number[] =
-                  asset.open_ports?.length
-                    ? asset.open_ports
-                    : asset.metadata?.open_ports || [];
-                const hasExposedPorts = assetPorts.some(p => [22, 21, 23, 3389].includes(p));
                 const exactFields = getExactMatchFields(asset, search);
 
                 return (
                   <React.Fragment key={asset.id}>
-                    <tr className={`border-b border-dark-border hover:bg-dark-hover/30 transition-colors duration-150 ${hasExposedPorts ? "bg-cyber-danger/[0.02]" : ""}`}>
+                    <tr className="border-b border-dark-border hover:bg-dark-hover/30 transition-colors duration-150">
                       <td className="p-4">
                         <button
                           onClick={() => toggleExpand(asset.id)}
@@ -1205,7 +1196,13 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                         <div className="flex flex-col gap-1.5">
                           <div className="flex items-center space-x-2 flex-wrap">
                             <a
-                              href={(asset.domain || "").startsWith("http://") || (asset.domain || "").startsWith("https://") ? (asset.domain || "") : `https://${asset.domain || ""}`}
+                              href={
+                                asset.metadata?.url && /^https?:\/\//i.test(String(asset.metadata.url))
+                                  ? String(asset.metadata.url)
+                                  : ((asset.domain || "").startsWith("http://") || (asset.domain || "").startsWith("https://")
+                                    ? (asset.domain || "")
+                                    : `https://${asset.domain || ""}`)
+                              }
                               target="_blank"
                               rel="noopener noreferrer"
                               className="hover:text-cyber-accent hover:underline transition-colors break-all"
@@ -1339,26 +1336,6 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                       </td>
                       <td className="p-4 font-mono text-slate-300">
                         <HighlightText text={ip} highlight={search} />
-                      </td>
-                      <td className="p-4 font-mono">
-                        <div className="flex flex-wrap gap-1">
-                          {assetPorts.length === 0 ? (
-                            <span className="text-slate-500 font-sans">-</span>
-                          ) : (
-                            assetPorts.map((port) => (
-                              <span
-                                key={port}
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                  [22, 21, 23, 3389].includes(port)
-                                    ? "bg-cyber-danger/25 border border-cyber-danger/50 text-cyber-danger animate-pulse"
-                                    : "bg-cyber-primary/10 border border-cyber-primary/30 text-cyber-primary"
-                                }`}
-                              >
-                                <HighlightText text={port} highlight={search} />
-                              </span>
-                            ))
-                          )}
-                        </div>
                       </td>
                     </tr>
 

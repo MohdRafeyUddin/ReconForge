@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { History, GitCompare, Eye, FileText, ChevronLeft, ChevronRight, AlertCircle, CheckCircle, Search } from "lucide-react";
+import { History, GitCompare, Eye, FileText, ChevronLeft, ChevronRight, AlertCircle, CheckCircle, Search, RotateCcw, Loader2 } from "lucide-react";
 import { apiCall } from "../../services/api";
 import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
+import { PhaseTree } from "../Pipeline/PhaseTree";
+import { derivePhaseTree, phaseLabel, resumePhaseFromCheckpoint } from "../../constants/pipelinePhases";
 
 interface ScanRun {
   job_id: string;
@@ -23,6 +25,16 @@ interface ScanRun {
   skipped_phases?: { phase?: string; tool?: string; reason?: string }[];
   targeted_counts?: Record<string, number>;
   executed_phases?: string[];
+  checkpoint?: {
+    phase_states?: { phase: string; label?: string; status: string; duration_seconds?: number | null }[];
+    resume_phase?: string | null;
+    resumable?: boolean;
+    updated_at?: string;
+    state_counts?: Record<string, number>;
+  } | null;
+  resumed_from_phase?: string | null;
+  resumed_at?: string | null;
+  resume_count?: number;
   stage_markers?: {
     stage: string;
     status: string;
@@ -89,9 +101,10 @@ interface CompareResult {
 
 interface RunHistoryTabProps {
   projectId: string;
+  onResumeRequested?: (jobId: string) => void;
 }
 
-export const RunHistoryTab: React.FC<RunHistoryTabProps> = ({ projectId }) => {
+export const RunHistoryTab: React.FC<RunHistoryTabProps> = ({ projectId, onResumeRequested }) => {
   const [runs, setRuns] = useState<ScanRun[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -116,6 +129,9 @@ export const RunHistoryTab: React.FC<RunHistoryTabProps> = ({ projectId }) => {
   const [runsSearch, setRunsSearch] = useState<string>("");
   const [compareSearch, setCompareSearch] = useState<string>("");
   const [runAssetSearch, setRunAssetSearch] = useState<string>("");
+  const [resumeBusy, setResumeBusy] = useState(false);
+  const [resumeFeedback, setResumeFeedback] = useState<string | null>(null);
+  const [resumeError, setResumeError] = useState<string | null>(null);
 
   const filteredRuns = useMemo(() => {
     const q = runsSearch.toLowerCase().trim();
@@ -247,7 +263,49 @@ export const RunHistoryTab: React.FC<RunHistoryTabProps> = ({ projectId }) => {
     setSelectedRun(run);
     setRunAssetsPage(1);
     setRunAssetsType("all");
+    setResumeFeedback(null);
+    setResumeError(null);
     loadRunAssets(run.job_id, 1, "all");
+  };
+
+  const resumeEligible = Boolean(
+    selectedRun &&
+      ["failed", "stopped", "interrupted"].includes(selectedRun.status) &&
+      selectedRun.checkpoint?.resumable &&
+      selectedRun.run_kind !== "targeted"
+  );
+
+  const handleResumeFromPhase = async () => {
+    if (!selectedRun || !resumeEligible) return;
+    const resumePhase = resumePhaseFromCheckpoint(selectedRun.checkpoint);
+    const label = phaseLabel(resumePhase);
+    const confirmed = window.confirm(
+      `Resume this scan from phase "${label}"?\n\nCompleted phases will be restored from the checkpoint and skipped; the failed/stopped phase will restart from its beginning. The same run history entry will continue.`
+    );
+    if (!confirmed) return;
+
+    setResumeBusy(true);
+    setResumeFeedback(null);
+    setResumeError(null);
+    try {
+      const data = await apiCall(`/jobs/${selectedRun.job_id}/resume-from-phase`, {
+        method: "POST",
+      });
+      setResumeFeedback(
+        `Resume started from phase "${phaseLabel(data.resume_phase)}". Follow the live logs on the Dashboard.`
+      );
+      setSelectedRun((prev) =>
+        prev ? { ...prev, status: "running", checkpoint: prev.checkpoint ? { ...prev.checkpoint, resumable: false } : prev.checkpoint } : prev
+      );
+      onResumeRequested?.(selectedRun.job_id);
+      setTimeout(() => {
+        fetchRuns();
+      }, 1500);
+    } catch (err: any) {
+      setResumeError(err?.message || "Failed to resume scan from phase");
+    } finally {
+      setResumeBusy(false);
+    }
   };
 
   const loadRunAssets = async (jobId: string, p: number, t: string) => {
@@ -656,12 +714,33 @@ export const RunHistoryTab: React.FC<RunHistoryTabProps> = ({ projectId }) => {
                   </div>
                 </div>
               </div>
-              <button
-                onClick={() => setSelectedRun(null)}
-                className="text-slate-400 hover:text-white text-base font-bold px-2 py-1 cursor-pointer"
-              >
-                ✕
-              </button>
+              <div className="flex items-center gap-2">
+                {resumeEligible && (
+                  <button
+                    onClick={handleResumeFromPhase}
+                    disabled={resumeBusy}
+                    className="flex items-center gap-1.5 bg-cyber-success/20 border border-cyber-success/40 hover:bg-cyber-success/30 text-cyber-success px-3 py-1.5 rounded text-xs font-bold uppercase tracking-wider transition-all disabled:opacity-50 cursor-pointer"
+                    title={`Resume from ${phaseLabel(resumePhaseFromCheckpoint(selectedRun.checkpoint))}`}
+                  >
+                    {resumeBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {resumeBusy
+                        ? "Resuming..."
+                        : `Resume from ${phaseLabel(resumePhaseFromCheckpoint(selectedRun.checkpoint))}`}
+                    </span>
+                  </button>
+                )}
+                <button
+                  onClick={() => setSelectedRun(null)}
+                  className="text-slate-400 hover:text-white text-base font-bold px-2 py-1 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
             </div>
 
             {/* Modal Body */}
@@ -729,6 +808,52 @@ export const RunHistoryTab: React.FC<RunHistoryTabProps> = ({ projectId }) => {
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {/* Phase checkpoint tree + resume state */}
+              {selectedRun.checkpoint?.phase_states && selectedRun.checkpoint.phase_states.length > 0 && (
+                <div className="bg-dark-bg border border-dark-border rounded-lg p-4 space-y-3">
+                  <PhaseTree
+                    phases={derivePhaseTree(
+                      selectedRun.checkpoint.phase_states,
+                      selectedRun.checkpoint.resume_phase
+                    )}
+                    resumePhase={selectedRun.checkpoint.resume_phase}
+                    title="Pipeline Phases"
+                  />
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono">
+                    <span
+                      className={`px-2 py-0.5 rounded border ${
+                        selectedRun.checkpoint.resumable
+                          ? "bg-amber-500/10 border-amber-500/40 text-amber-300"
+                          : "bg-slate-500/10 border-slate-500/30 text-slate-400"
+                      }`}
+                    >
+                      {selectedRun.checkpoint.resumable ? "RESUMABLE" : "CHECKPOINT FINALIZED"}
+                    </span>
+                    {selectedRun.resumed_from_phase && (
+                      <span className="px-2 py-0.5 rounded border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
+                        Resumed from: {phaseLabel(selectedRun.resumed_from_phase)}
+                      </span>
+                    )}
+                    {(selectedRun.resume_count ?? 0) > 0 && (
+                      <span className="px-2 py-0.5 rounded border border-dark-border bg-dark-card text-slate-400">
+                        Attempts: {(selectedRun.resume_count ?? 0) + 1}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {resumeFeedback && (
+                <div className="bg-cyber-success/10 border border-cyber-success/30 rounded-lg p-3 text-[11px] text-cyber-success font-mono">
+                  {resumeFeedback}
+                </div>
+              )}
+              {resumeError && (
+                <div className="bg-cyber-danger/10 border border-cyber-danger/30 rounded-lg p-3 text-[11px] text-cyber-danger font-mono">
+                  {resumeError}
                 </div>
               )}
 

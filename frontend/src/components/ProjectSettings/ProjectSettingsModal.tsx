@@ -116,13 +116,6 @@ const PHASE_SWITCH_DEFS = [
     description: "Hidden GET/POST parameter discovery on top-priority endpoints.",
   },
   {
-    key: "wide_port_scan",
-    label: "Wide Port Scan",
-    cost: "High",
-    defaultCap: 600,
-    description: "Upgrades the baseline top-1000 port scan to the project port range.",
-  },
-  {
     key: "active_scanners",
     label: "Active Scanners (Nuclei, Dalfox, OpenRedirex)",
     cost: "Very High",
@@ -888,7 +881,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                     className="w-full bg-dark-bg border border-dark-border rounded-lg p-3 text-xs font-mono text-slate-200 placeholder-slate-600 focus:outline-none focus:border-cyber-danger transition-colors"
                   />
                   <p className="text-[10px] text-slate-500 mt-1 font-mono">
-                    Any match here is immediately dropped before active DNSx, Naabu, HTTPX, and vulnerability scanners run.
+                    Any match here is immediately dropped before active DNSx, HTTPX, and vulnerability scanners run.
                   </p>
                 </div>
               </div>
@@ -1114,7 +1107,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                 <div className="pt-4 border-t border-dark-border/60 space-y-4">
                   <div>
                     <label className="block text-xs font-mono text-slate-300 font-bold uppercase tracking-wider mb-1">
-                      Deep Mode Port Range
+                      Targeted Port Scan Range
                     </label>
                     <input
                       type="text"
@@ -1124,7 +1117,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                       className="w-full bg-dark-input border border-dark-border rounded p-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyber-accent"
                     />
                     <p className="text-[10px] text-slate-500 font-mono mt-1">
-                      Wide port range scanned by Naabu in Deep mode (e.g. 1-10000 or custom comma-separated list). CDN edge nodes are automatically excluded to protect IP reputation.
+                      Port range used by on-demand targeted port scans (e.g. 1-10000 or a comma-separated list). Automated dashboard scans do not perform port scanning.
                     </p>
                   </div>
 

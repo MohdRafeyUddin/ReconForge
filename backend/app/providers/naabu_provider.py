@@ -1,7 +1,8 @@
-"""Internal Naabu provider for open-port enrichment.
+"""Naabu provider for on-demand targeted port scans.
 
-Naabu is intentionally not registered as a standalone discovery provider.
-Unified Discovery calls it after HTTPX and passes the deduplicated LIVE hosts.
+Naabu is not part of the automated Unified Discovery pipeline and is
+intentionally not registered as a standalone discovery provider. It is invoked
+only by targeted port-scan runs against explicitly selected hosts.
 """
 
 import asyncio

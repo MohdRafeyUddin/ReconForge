@@ -151,17 +151,6 @@ async def test_e2e_run_discovery_job_all_phases_completes_on_real_mongo():
         async def fake_subzy(targets, **kwargs):
             yield {"type": "scan_summary", "provider": "subzy", "takeovers": 0}
 
-        async def fake_naabu(targets, **kwargs):
-            for t in targets:
-                yield {
-                    "type": "asset",
-                    "data": {
-                        "domain": t,
-                        "open_ports": [80, 443],
-                        "services": [{"port": 80, "service": "http"}, {"port": 443, "service": "https"}],
-                    },
-                }
-
         async def fake_httpx(targets, **kwargs):
             for t in targets:
                 yield {
@@ -332,7 +321,6 @@ async def test_e2e_run_discovery_job_all_phases_completes_on_real_mongo():
             patch("app.providers.amass_provider.AmassProvider.discover", side_effect=fake_amass),
             patch("app.providers.dnsx_provider.DnsxProvider.discover", side_effect=fake_dnsx),
             patch("app.providers.subzy_provider.SubzyProvider.discover", side_effect=fake_subzy),
-            patch("app.providers.naabu_provider.NaabuProvider.discover", side_effect=fake_naabu),
             patch("app.providers.httpx_provider.HttpxProvider.discover", side_effect=fake_httpx),
             patch("app.providers.httpx_provider.HttpxProvider.probe_historical_urls", side_effect=fake_probe_historical),
             patch("app.providers.wafw00f_provider.Wafw00fProvider.discover", side_effect=fake_waf),

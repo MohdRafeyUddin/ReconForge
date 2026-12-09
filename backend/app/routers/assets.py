@@ -4,6 +4,7 @@ from bson import ObjectId
 from datetime import datetime
 from typing import List, Dict, Any, Optional
 from urllib.parse import urlparse
+import hashlib
 import logging
 import os
 
@@ -262,20 +263,80 @@ async def get_project_cloud_services(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
+    from app.services.cloud_classify import classify_cloud_url
+
+    explicit_types = {"cloud_service", "bucket", "cloud_bucket"}
+    dynamic_url_types = {
+        "content_path", "historical_url", "gf_url", "uro_url",
+        "api_spec", "graphql_endpoint", "js_file",
+    }
     cursor = db.assets.find({
         "project_id": project_id,
-        "type": {"$in": ["cloud_service", "bucket", "cloud_bucket"]},
-    }).sort([("metadata.provider", 1), ("value", 1)])
+        "type": {"$in": sorted(explicit_types | dynamic_url_types)},
+    })
     docs = await cursor.to_list(length=limit)
 
+    items: List[Dict[str, Any]] = []
+    seen_urls: set = set()
     providers: Dict[str, int] = {}
-    for doc in docs:
-        provider = str((doc.get("metadata") or {}).get("provider") or "unknown").lower()
-        providers[provider] = providers.get(provider, 0) + 1
 
+    # Stored cloud assets first.
+    for doc in docs:
+        if str(doc.get("type") or "").lower() not in explicit_types:
+            continue
+        meta = doc.get("metadata") or {}
+        url = str(meta.get("url") or doc.get("value") or "").strip()
+        if url:
+            seen_urls.add(url)
+        provider = str(meta.get("provider") or "unknown").lower()
+        providers[provider] = providers.get(provider, 0) + 1
+        items.append(serialize_doc(doc))
+
+    # Then classify URL assets on the fly so newly discovered cloud URLs
+    # appear without waiting for another full scan.
+    for doc in docs:
+        if str(doc.get("type") or "").lower() not in dynamic_url_types:
+            continue
+        meta = doc.get("metadata") or {}
+        url = str(meta.get("url") or doc.get("value") or doc.get("domain") or "").strip()
+        if not url or url in seen_urls:
+            continue
+        info = classify_cloud_url(url)
+        if not info:
+            continue
+        seen_urls.add(url)
+        provider = info["provider"]
+        providers[provider] = providers.get(provider, 0) + 1
+        parent_host = str(meta.get("parent_host") or meta.get("host") or "").lower()
+        items.append({
+            "id": "cloud-" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:12],
+            "type": "cloud_service",
+            "domain": info["host"],
+            "value": url,
+            "status": "live" if parent_host else "unknown",
+            "metadata": {
+                "url": url,
+                "host": info["host"],
+                "provider": provider,
+                "service": info["service"],
+                "category": info["category"],
+                "bucket_name": info["bucket_name"],
+                "parent_host": parent_host,
+                "parent_hosts": [parent_host] if parent_host else [],
+                "public": bool(meta.get("public")),
+                "source": str(meta.get("source") or "url_classifier"),
+            },
+        })
+
+    items.sort(
+        key=lambda item: (
+            str((item.get("metadata") or {}).get("provider") or ""),
+            str(item.get("value") or ""),
+        )
+    )
     return {
-        "items": serialize_doc(docs),
-        "total": len(docs),
+        "items": items,
+        "total": len(items),
         "providers": providers,
     }
 
@@ -421,6 +482,7 @@ async def get_project_dns(project_id: str):
         dnsx = (d.get("metadata") or {}).get("dnsx") or {}
         records.append({
             "subdomain": d.get("domain", ""),
+            "url": (d.get("metadata") or {}).get("url") or "",
             "status": d.get("status", "resolved"),
             "ipv4": dnsx.get("a", []),
             "ipv6": dnsx.get("aaaa", []),
