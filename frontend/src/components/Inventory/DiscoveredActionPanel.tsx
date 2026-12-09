@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Play, RefreshCw, Camera, FileCode2, Crosshair, Clock, CheckCircle2, XCircle, Globe, KeyRound } from "lucide-react";
 import { apiCall } from "../../services/api";
+import { SCREENSHOTS_UPDATED_EVENT } from "../Common/ScreenshotCapturePanel";
 
 type DiscoveredAction = "screenshots" | "js_files" | "ffuf_arjun" | "katana" | "secrets";
 
@@ -244,6 +245,11 @@ export const DiscoveredActionPanel: React.FC<DiscoveredActionPanelProps> = ({
         setAutoRefreshed(true);
         setUrlsVersion((version) => version + 1);
         onRefresh?.();
+        try {
+          window.dispatchEvent(new Event(SCREENSHOTS_UPDATED_EVENT));
+        } catch {
+          // ignore
+        }
       }
       return;
     }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Camera, Loader2, AlertCircle, CheckCircle2 } from "lucide-react";
 import { apiCall, API_BASE_URL } from "../../services/api";
 
@@ -22,21 +22,48 @@ export function findScreenshotForUrl(
   items: ScreenshotItem[],
   url: string
 ): ScreenshotItem | null {
-  const normalized = normalizeScreenshotUrl(url);
-  if (!normalized) return null;
+  const raw = String(url || "").trim();
+  if (!raw) return null;
+  // Normalized URL records are sometimes scheme-less (e.g. "www.example.com/x")
+  // while screenshot assets use https:// URLs. Compare all variants.
+  const candidates = [raw];
+  if (!/^https?:\/\//i.test(raw)) {
+    candidates.push(`https://${raw}`, `http://${raw}`);
+  }
+  const normalized = new Set(candidates.map(normalizeScreenshotUrl));
   const exact = (items || []).find(
-    (item) => normalizeScreenshotUrl(item.url) === normalized
+    (item) =>
+      normalized.has(normalizeScreenshotUrl(item.url)) ||
+      normalized.has(normalizeScreenshotUrl(item.host))
   );
   if (exact) return exact;
-  try {
-    const host = new URL(url).hostname.toLowerCase();
-    return (
-      (items || []).find((item) => String(item.host || "").toLowerCase() === host) ||
-      null
-    );
-  } catch {
-    return null;
+
+  const hosts = new Set<string>();
+  for (const candidate of candidates) {
+    try {
+      hosts.add(new URL(candidate).hostname.toLowerCase());
+    } catch {
+      // ignore
+    }
+    const bare = candidate.split("/")[0].split(":")[0].trim().toLowerCase();
+    if (bare) hosts.add(bare);
   }
+  return (
+    (items || []).find((item) => {
+      const explicitHost = String(item.host || "").toLowerCase();
+      if (explicitHost && hosts.has(explicitHost)) return true;
+      const itemRaw = String(item.url || "").trim();
+      try {
+        if (new URL(itemRaw).hostname.toLowerCase() && hosts.has(new URL(itemRaw).hostname.toLowerCase())) {
+          return true;
+        }
+      } catch {
+        // scheme-less item URL fallback
+      }
+      const itemBare = itemRaw.split("/")[0].split(":")[0].trim().toLowerCase();
+      return Boolean(itemBare && hosts.has(itemBare));
+    }) || null
+  );
 }
 
 export const InlineScreenshot: React.FC<{
@@ -49,18 +76,53 @@ export const InlineScreenshot: React.FC<{
       href={`${origin}${shot.image_url}`}
       target="_blank"
       rel="noopener noreferrer"
-      className={`block w-32 shrink-0 ${className}`}
+      className={`block w-40 shrink-0 ${className}`}
       title={shot.url || shot.host || "Screenshot"}
     >
       <img
         src={`${origin}${shot.image_url}`}
         alt={shot.url || shot.host || "Screenshot"}
-        className="w-32 h-20 object-cover rounded border border-dark-border bg-black/30"
+        className="w-40 h-24 object-cover rounded border border-dark-border bg-black/30"
         loading="lazy"
       />
     </a>
   );
 };
+
+export const SCREENSHOTS_UPDATED_EVENT = "reconforge:screenshots-updated";
+
+/**
+ * Loads the latest screenshot run for a project and refreshes whenever a
+ * capture panel (or the Extracted URL Actions screenshot run) reports new
+ * screenshots. This keeps inline thumbnails working independently of any one
+ * panel's local state.
+ */
+export function useProjectScreenshots(projectId?: string) {
+  const [items, setItems] = useState<ScreenshotItem[]>([]);
+
+  const refresh = useCallback(async () => {
+    if (!projectId) return;
+    try {
+      const data: any = await apiCall(
+        `/assets/project/${projectId}/screenshots`
+      );
+      setItems(
+        (data?.items || []).filter((item: ScreenshotItem) => Boolean(item.image_url))
+      );
+    } catch {
+      // non-fatal
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    refresh();
+    const handler = () => refresh();
+    window.addEventListener(SCREENSHOTS_UPDATED_EVENT, handler);
+    return () => window.removeEventListener(SCREENSHOTS_UPDATED_EVENT, handler);
+  }, [refresh]);
+
+  return { items, refresh };
+}
 
 interface ScreenshotCapturePanelProps {
   projectId?: string;
@@ -204,6 +266,11 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
 
       setResults(items);
       onCaptured?.(items);
+      try {
+        window.dispatchEvent(new Event(SCREENSHOTS_UPDATED_EVENT));
+      } catch {
+        // ignore
+      }
       if (items.length > 0) {
         setStatus(
           `Captured ${items.length} screenshot(s) from the first ${targets.length} URL(s). They are shown inline in this tab and also in the global Screenshots tab.`
@@ -222,6 +289,12 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
       setStatus("");
     } finally {
       setBusy(false);
+      try {
+        // Refresh inline maps even if polling/fetching hit a transient error.
+        window.dispatchEvent(new Event(SCREENSHOTS_UPDATED_EVENT));
+      } catch {
+        // ignore
+      }
     }
   };
 

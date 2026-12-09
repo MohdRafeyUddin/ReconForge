@@ -9,6 +9,7 @@ import {
   ScreenshotCapturePanel,
   InlineScreenshot,
   findScreenshotForUrl,
+  useProjectScreenshots,
   type ScreenshotItem,
 } from "../Common/ScreenshotCapturePanel";
 
@@ -46,6 +47,7 @@ const download = (content: string, filename: string) => {
 export const NormalizedUrlTab: React.FC<NormalizedUrlTabProps> = ({ records, projectId, projectName = "project" }) => {
   const { getMark, setMark } = useRowMarks(projectId);
   const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
+  const { items: projectShots } = useProjectScreenshots(projectId);
   const [search, setSearch] = useState("");
   const [showExport, setShowExport] = useState(false);
 
@@ -140,7 +142,10 @@ export const NormalizedUrlTab: React.FC<NormalizedUrlTabProps> = ({ records, pro
                   </td>
                   <td className="p-4 font-mono text-cyber-accent break-all max-w-xs">
                     <InlineScreenshot
-                      shot={findScreenshotForUrl(inlineShots, r.normalized_url)}
+                      shot={
+                        findScreenshotForUrl(inlineShots, r.normalized_url) ||
+                        findScreenshotForUrl(projectShots, r.normalized_url)
+                      }
                       className="mb-1"
                     />
                     <div className="flex items-center gap-1.5 flex-wrap">
