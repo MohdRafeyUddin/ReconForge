@@ -201,3 +201,213 @@ async def _ensure_unique_index(db: Any, stats: Dict[str, Any]):
         stats["index_created"] = True
     except Exception as e:
         logger.warning(f"[migration] Could not create unique index: {e}")
+
+
+_PREVIOUSLY_IGNORED_SWITCHES = ("waymore", "ffuf", "param_discovery", "screenshots")
+_SWITCH_MIGRATION_MARKER = "phase_switches_ignored_defaults_v1"
+
+
+async def enable_previously_ignored_phase_switches(db: Any) -> int:
+    """One-time migration for switches that were previously hard-coded ON.
+
+    FFUF, Waymore, parameter discovery and screenshots always ran even though
+    their project switches were OFF. Now that those switches are honored, enable
+    them once for existing projects so coverage does not silently regress. The
+    marker prevents re-enabling after a user intentionally turns them off.
+    """
+    from app.core.scan_options import normalize_phase_switches
+
+    if db is None:
+        return 0
+    try:
+        marker = await db.system_locks.find_one({"_id": _SWITCH_MIGRATION_MARKER})
+    except Exception as exc:
+        logger.warning("[migration] Could not check phase-switch migration marker: %s", exc)
+        return 0
+    if marker:
+        return 0
+
+    try:
+        projects = await db.projects.find({}).to_list(length=100000)
+    except Exception as exc:
+        logger.warning("[migration] Could not list projects for phase-switch migration: %s", exc)
+        return 0
+
+    updated = 0
+    for project in projects:
+        switches = normalize_phase_switches(project.get("phase_switches"))
+        changed = False
+        for key in _PREVIOUSLY_IGNORED_SWITCHES:
+            if not switches.get(key, {}).get("enabled"):
+                switches.setdefault(key, {})["enabled"] = True
+                changed = True
+        if not changed:
+            continue
+        try:
+            await db.projects.update_one(
+                {"_id": project["_id"]},
+                {"$set": {"phase_switches": switches}},
+            )
+            updated += 1
+        except Exception as exc:
+            logger.warning(
+                "[migration] Failed to update phase switches for project %s: %s",
+                project.get("_id"), exc,
+            )
+
+    try:
+        await db.system_locks.update_one(
+            {"_id": _SWITCH_MIGRATION_MARKER},
+            {"$setOnInsert": {
+                "applied_at": datetime.utcnow(),
+                "migration": _SWITCH_MIGRATION_MARKER,
+            }},
+            upsert=True,
+        )
+    except Exception as exc:
+        logger.warning("[migration] Could not write phase-switch migration marker: %s", exc)
+
+    logger.info(
+        "[migration] Enabled previously-ignored phase switches for %s project(s).",
+        updated,
+    )
+    return updated
+
+
+_PARAM_DISCOVERY_MARKER = "phase_switches_param_discovery_off_v1"
+
+
+async def disable_automatic_param_discovery(db: Any) -> int:
+    """One-time migration: make Arjun/x8 parameter discovery on-demand only.
+
+    Parameter discovery is now OFF by default for full scans. Existing projects
+    were migrated to ON when the previously-ignored switches were wired, so
+    switch it off once here; users can re-enable it in Scan Phases or run
+    targeted Arjun actions.
+    """
+    from app.core.scan_options import normalize_phase_switches
+
+    if db is None:
+        return 0
+    try:
+        marker = await db.system_locks.find_one({"_id": _PARAM_DISCOVERY_MARKER})
+    except Exception as exc:
+        logger.warning("[migration] Could not check param-discovery marker: %s", exc)
+        return 0
+    if marker:
+        return 0
+
+    try:
+        projects = await db.projects.find({}).to_list(length=100000)
+    except Exception as exc:
+        logger.warning("[migration] Could not list projects for param-discovery migration: %s", exc)
+        return 0
+
+    updated = 0
+    for project in projects:
+        switches = normalize_phase_switches(project.get("phase_switches"))
+        if not switches.get("param_discovery", {}).get("enabled"):
+            continue
+        switches["param_discovery"]["enabled"] = False
+        try:
+            await db.projects.update_one(
+                {"_id": project["_id"]},
+                {"$set": {"phase_switches": switches}},
+            )
+            updated += 1
+        except Exception as exc:
+            logger.warning(
+                "[migration] Failed to disable param_discovery for project %s: %s",
+                project.get("_id"), exc,
+            )
+
+    try:
+        await db.system_locks.update_one(
+            {"_id": _PARAM_DISCOVERY_MARKER},
+            {"$setOnInsert": {
+                "applied_at": datetime.utcnow(),
+                "migration": _PARAM_DISCOVERY_MARKER,
+            }},
+            upsert=True,
+        )
+    except Exception as exc:
+        logger.warning("[migration] Could not write param-discovery marker: %s", exc)
+
+    logger.info(
+        "[migration] Disabled automatic parameter discovery for %s project(s).",
+        updated,
+    )
+    return updated
+
+
+_SECRET_SCAN_ALL_MARKER = "secret_scan_all_discovered_files_v1"
+
+
+async def configure_incremental_secret_scanning(db: Any) -> int:
+    """One-time migration: scan all discovered JS/bodies for secrets.
+
+    Removes the JS-analysis and secret-scanner file caps so every stored
+    response/JS body is eligible, and gives the secret phase a longer budget.
+    The provider keeps a content-hash ledger and only scans new/changed files.
+    """
+    if db is None:
+        return 0
+    try:
+        marker = await db.system_locks.find_one({"_id": _SECRET_SCAN_ALL_MARKER})
+    except Exception as exc:
+        logger.warning("[migration] Could not check secret-scan migration marker: %s", exc)
+        return 0
+    if marker:
+        return 0
+
+    try:
+        projects = await db.projects.find({}).to_list(length=100000)
+    except Exception as exc:
+        logger.warning("[migration] Could not list projects for secret-scan migration: %s", exc)
+        return 0
+
+    updated = 0
+    for project in projects:
+        js = dict(project.get("js_analysis") or {})
+        js["max_files_fast"] = 0
+        js["max_files_deep"] = 0
+        secrets_cfg = dict(project.get("secrets_scan") or {})
+        secrets_cfg["max_files"] = 0
+        try:
+            secrets_cfg["timeout_seconds"] = max(
+                int(secrets_cfg.get("timeout_seconds") or 0), 3600
+            )
+        except (TypeError, ValueError):
+            secrets_cfg["timeout_seconds"] = 3600
+        try:
+            await db.projects.update_one(
+                {"_id": project["_id"]},
+                {"$set": {
+                    "js_analysis": js,
+                    "secrets_scan": secrets_cfg,
+                }},
+            )
+            updated += 1
+        except Exception as exc:
+            logger.warning(
+                "[migration] Failed to configure secret scanning for project %s: %s",
+                project.get("_id"), exc,
+            )
+
+    try:
+        await db.system_locks.update_one(
+            {"_id": _SECRET_SCAN_ALL_MARKER},
+            {"$setOnInsert": {
+                "applied_at": datetime.utcnow(),
+                "migration": _SECRET_SCAN_ALL_MARKER,
+            }},
+            upsert=True,
+        )
+    except Exception as exc:
+        logger.warning("[migration] Could not write secret-scan marker: %s", exc)
+
+    logger.info(
+        "[migration] Configured full-file secret scanning for %s project(s).",
+        updated,
+    )
+    return updated

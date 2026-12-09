@@ -18,14 +18,14 @@ _DEFAULTS_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "confi
 _FALLBACK_DEFAULTS: Dict[str, Any] = {
     "js_analysis": {
         "enabled": True,
-        "max_files_fast": 25,
-        "max_files_deep": 100,
+        "max_files_fast": 0,
+        "max_files_deep": 0,
         "max_file_kb": 500,
         "timeout_seconds": 15,
         "sourcemaps_deep_only": True,
         "sourcemap_max_files": 10,
     },
-    "secrets_scan": {"enabled": True, "max_files": 500, "timeout_seconds": 180},
+    "secrets_scan": {"enabled": True, "max_files": 0, "timeout_seconds": 3600},
     "cloud_enum": {"enabled": False, "max_keywords": 10, "timeout_seconds": 180},
     "oast": {"enabled": False, "server": "", "token": "", "startup_timeout_seconds": 20},
     "nuclei_options": {"auto_scan": False, "update_templates": False, "custom_templates_dir": ""},

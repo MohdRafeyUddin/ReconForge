@@ -11,7 +11,12 @@ from app.config import settings
 from app.database import connect_to_mongo, close_mongo_connection, get_database
 from app.routers import auth, projects, assets, jobs, reports, iot, system, diffs, runs
 from app.services.scheduler import scheduler, recover_stuck_jobs
-from app.services.migration import run_asset_backfill_migration
+from app.services.migration import (
+    configure_incremental_secret_scanning,
+    disable_automatic_param_discovery,
+    enable_previously_ignored_phase_switches,
+    run_asset_backfill_migration,
+)
 
 # Setup Logger
 logging.basicConfig(
@@ -125,7 +130,25 @@ async def lifespan(app: FastAPI):
             await run_asset_backfill_migration(db)
         except Exception as mig_err:
             logger.error(f"[main] Asset backfill migration failed on startup: {mig_err}")
-            
+
+        try:
+            # 1b. One-time: enable switches that were previously hard-coded ON
+            await enable_previously_ignored_phase_switches(db)
+        except Exception as sw_err:
+            logger.error(f"[main] Phase-switch migration failed on startup: {sw_err}")
+
+        try:
+            # 1c. One-time: Arjun/x8 parameter discovery is on-demand only now
+            await disable_automatic_param_discovery(db)
+        except Exception as pd_err:
+            logger.error(f"[main] Param-discovery migration failed on startup: {pd_err}")
+
+        try:
+            # 1d. One-time: scan all discovered JS/bodies for secrets
+            await configure_incremental_secret_scanning(db)
+        except Exception as ss_err:
+            logger.error(f"[main] Secret-scan migration failed on startup: {ss_err}")
+
         try:
             # 2. Startup recovery: mark jobs stuck in running with no live process as interrupted
             await recover_stuck_jobs(db)

@@ -1,6 +1,8 @@
 import React, { useState, useMemo } from "react";
 import { Search, Copy, ChevronUp, ChevronDown, Download } from "lucide-react";
 import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
+import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
+import { RowMarkButtons } from "../Common/RowMarkButtons";
 
 interface SubdomainAsset {
   id: string;
@@ -16,6 +18,7 @@ interface SubdomainAsset {
 
 interface SubdomainsTabProps {
   subdomains: SubdomainAsset[];
+  projectId?: string;
 }
 
 const SOURCE_COLORS: Record<string, string> = {
@@ -39,7 +42,8 @@ const sourceChip = (src: string, highlight?: string) => {
 
 type SortKey = "domain" | "first_seen" | "last_seen";
 
-export const SubdomainsTab: React.FC<SubdomainsTabProps> = ({ subdomains }) => {
+export const SubdomainsTab: React.FC<SubdomainsTabProps> = ({ subdomains, projectId }) => {
+  const { getMark, setMark } = useRowMarks(projectId);
   const [search, setSearch] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("domain");
   const [sortAsc, setSortAsc] = useState(true);
@@ -211,10 +215,11 @@ export const SubdomainsTab: React.FC<SubdomainsTabProps> = ({ subdomains }) => {
                    (asset.discovered_by && asset.discovered_by.toLowerCase() === search.trim().toLowerCase()))
                 );
 
+                const mark = getMark("subdomains", asset.id || asset.domain);
                 return (
                   <tr
                     key={asset.id}
-                    className="border-b border-dark-border hover:bg-dark-hover/30 transition-colors duration-150"
+                    className={`border-b border-dark-border hover:bg-dark-hover/30 transition-colors duration-150 ${rowMarkClass(mark)}`}
                   >
                     <td className="p-4 font-bold text-slate-200 font-mono">
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -251,13 +256,19 @@ export const SubdomainsTab: React.FC<SubdomainsTabProps> = ({ subdomains }) => {
                         : "—"}
                     </td>
                     <td className="p-4">
-                      <button
-                        onClick={() => handleCopy(asset.domain)}
-                        className="text-slate-500 hover:text-cyber-accent transition-colors cursor-pointer"
-                        title="Copy subdomain"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={() => handleCopy(asset.domain)}
+                          className="text-slate-500 hover:text-cyber-accent transition-colors cursor-pointer"
+                          title="Copy subdomain"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                        <RowMarkButtons
+                          mark={mark}
+                          onChange={(next) => setMark("subdomains", asset.id || asset.domain, next)}
+                        />
+                      </div>
                     </td>
                   </tr>
                 );

@@ -3,6 +3,8 @@ import { Cloud, RefreshCw, AlertCircle } from "lucide-react";
 import { apiCall } from "../../services/api";
 import { Pagination, usePagination } from "../Common/Pagination";
 import { FetchBodyButton } from "./FetchBodyButton";
+import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
+import { RowMarkButtons } from "../Common/RowMarkButtons";
 
 interface CloudAsset {
   id: string;
@@ -18,6 +20,7 @@ interface CloudTabProps {
 }
 
 export const CloudTab: React.FC<CloudTabProps> = ({ projectId }) => {
+  const { getMark, setMark } = useRowMarks(projectId);
   const [items, setItems] = useState<CloudAsset[]>([]);
   const [providers, setProviders] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -150,10 +153,13 @@ export const CloudTab: React.FC<CloudTabProps> = ({ projectId }) => {
                 </td>
               </tr>
             ) : (
-              pager.pageItems.map((row) => (
+              pager.pageItems.map((row) => {
+                const markId = row.id || row.url || "";
+                const mark = getMark("cloud", markId);
+                return (
                 <tr
                   key={row.id || row.url}
-                  className="border-b border-dark-border/50 hover:bg-dark-hover/30 font-mono text-[11px]"
+                  className={`border-b border-dark-border/50 hover:bg-dark-hover/30 font-mono text-[11px] ${rowMarkClass(mark)}`}
                 >
                   <td className="p-3 break-all max-w-md">
                     <a
@@ -189,10 +195,17 @@ export const CloudTab: React.FC<CloudTabProps> = ({ projectId }) => {
                     {row.related || "—"}
                   </td>
                   <td className="p-3">
-                    <FetchBodyButton projectId={projectId} url={row.url} compact />
+                    <div className="flex items-center gap-1.5">
+                      <FetchBodyButton projectId={projectId} url={row.url} compact />
+                      <RowMarkButtons
+                        mark={mark}
+                        onChange={(next) => setMark("cloud", markId, next)}
+                      />
+                    </div>
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>

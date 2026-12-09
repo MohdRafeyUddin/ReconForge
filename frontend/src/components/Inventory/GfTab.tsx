@@ -3,6 +3,8 @@ import { Search, Download, ChevronDown, ChevronRight } from "lucide-react";
 import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
 import { Pagination, usePagination } from "../Common/Pagination";
 import { FetchBodyButton } from "./FetchBodyButton";
+import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
+import { RowMarkButtons } from "../Common/RowMarkButtons";
 
 export interface GfUrlRecord {
   url: string;
@@ -54,6 +56,7 @@ const categoryColor = (cat: string) =>
   CATEGORY_COLORS[cat.toLowerCase()] || "bg-slate-500/20 border-slate-500/50 text-slate-400";
 
 export const GfTab: React.FC<GfTabProps> = ({ records, projectId, projectName = "project" }) => {
+  const { getMark, setMark } = useRowMarks(projectId);
   const [search, setSearch] = useState("");
   const [filterCat, setFilterCat] = useState("all");
   const [showExport, setShowExport] = useState(false);
@@ -191,13 +194,20 @@ export const GfTab: React.FC<GfTabProps> = ({ records, projectId, projectName = 
                            cat.toLowerCase() === search.trim().toLowerCase())
                         );
 
+                        const mark = getMark("gf_urls", url);
                         return (
-                          <div key={idx} className="px-4 py-2 font-mono text-[11px] text-slate-300 break-all hover:bg-dark-hover/20 transition-colors border-b border-dark-border/40 last:border-0 select-all flex items-center justify-between gap-2">
+                          <div key={idx} className={`px-4 py-2 font-mono text-[11px] text-slate-300 break-all hover:bg-dark-hover/20 transition-colors border-b border-dark-border/40 last:border-0 select-all flex items-center justify-between gap-2 ${rowMarkClass(mark)}`}>
                             <a href={url} target="_blank" rel="noopener noreferrer" className="hover:text-cyber-accent hover:underline">
                               <HighlightText text={url} highlight={search} />
                             </a>
-                            <FetchBodyButton projectId={projectId} url={url} compact />
-                            {exactMatch && <ExactMatchBadge />}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <FetchBodyButton projectId={projectId} url={url} compact />
+                              {exactMatch && <ExactMatchBadge />}
+                              <RowMarkButtons
+                                mark={mark}
+                                onChange={(next) => setMark("gf_urls", url, next)}
+                              />
+                            </div>
                           </div>
                         );
                       })}

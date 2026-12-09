@@ -3,6 +3,8 @@ import { Braces, Loader2, RefreshCw, AlertCircle, Play, Crosshair } from "lucide
 import { apiCall } from "../../services/api";
 import { Pagination, usePagination } from "../Common/Pagination";
 import { FetchBodyButton } from "./FetchBodyButton";
+import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
+import { RowMarkButtons } from "../Common/RowMarkButtons";
 
 interface ApiEndpointRecord {
   url: string;
@@ -31,6 +33,7 @@ interface TargetedJob {
 const TERMINAL = new Set(["completed", "failed", "stopped", "interrupted"]);
 
 export const APITab: React.FC<APITabProps> = ({ projectId }) => {
+  const { getMark, setMark } = useRowMarks(projectId);
   const [records, setRecords] = useState<ApiEndpointRecord[]>([]);
   const [byType, setByType] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -234,10 +237,12 @@ export const APITab: React.FC<APITabProps> = ({ projectId }) => {
                 </td>
               </tr>
             ) : (
-              pager.pageItems.map((record) => (
+              pager.pageItems.map((record) => {
+                const mark = getMark("api_endpoints", record.url);
+                return (
                 <tr
                   key={record.url}
-                  className="border-b border-dark-border/50 hover:bg-dark-hover/30 font-mono text-[11px]"
+                  className={`border-b border-dark-border/50 hover:bg-dark-hover/30 font-mono text-[11px] ${rowMarkClass(mark)}`}
                 >
                   <td className="p-3 break-all max-w-lg">
                     <a
@@ -284,10 +289,15 @@ export const APITab: React.FC<APITabProps> = ({ projectId }) => {
                         <Crosshair className="w-3 h-3" /> Arjun
                       </button>
                       <FetchBodyButton projectId={projectId} url={record.url} compact />
+                      <RowMarkButtons
+                        mark={mark}
+                        onChange={(next) => setMark("api_endpoints", record.url, next)}
+                      />
                     </div>
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>

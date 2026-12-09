@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from datetime import datetime
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -28,6 +29,41 @@ from app.providers.base import BaseProvider
 from app.services.response_storage import BASE_STORAGE_DIR
 
 logger = logging.getLogger("reconforge.providers.secrets")
+
+
+def sha256_file(path: str) -> Optional[str]:
+    """Content hash used to skip unchanged files across secret scans."""
+    try:
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except Exception:
+        return None
+
+
+def chunk_paths_for_command(paths: List[str], max_chars: int = 24000) -> List[List[str]]:
+    """Splits file paths into chunks that fit a Windows command line.
+
+    The shell-visible limit is ~32k characters; 24k leaves headroom for the
+    executable, flags and WSL wrapper. Paths longer than the budget get their
+    own chunk.
+    """
+    chunks: List[List[str]] = []
+    current: List[str] = []
+    current_chars = 0
+    for path in paths:
+        addition = len(path) + 1
+        if current and current_chars + addition > max_chars:
+            chunks.append(current)
+            current = []
+            current_chars = 0
+        current.append(path)
+        current_chars += addition
+    if current:
+        chunks.append(current)
+    return chunks
 
 STORAGE_ROOT = os.path.dirname(BASE_STORAGE_DIR)
 SECRET_HMAC_KEY_PATH = os.path.join(STORAGE_ROOT, "secret_values.key")
@@ -163,6 +199,57 @@ class SecretsProvider(BaseProvider):
             if os.path.basename(known_path) == base:
                 return identity
         return None
+
+    @staticmethod
+    async def _load_scanned_hashes(db: Any, project_id: str) -> set:
+        """Returns content hashes already scanned for this project."""
+        if db is None or not project_id:
+            return set()
+        try:
+            cursor = db.secret_scan_files.find(
+                {"project_id": project_id}, {"file_hash": 1}
+            )
+            docs = await cursor.to_list(length=500000)
+            return {
+                str(doc.get("file_hash"))
+                for doc in docs
+                if doc.get("file_hash")
+            }
+        except Exception as exc:
+            logger.debug("Could not load secret scan ledger: %s", exc)
+            return set()
+
+    @staticmethod
+    async def _record_scanned_files(
+        db: Any,
+        project_id: str,
+        items: List[Dict[str, Any]],
+        scanner: str,
+    ) -> None:
+        """Marks successfully scanned file contents as done (hash-keyed)."""
+        if db is None or not project_id:
+            return
+        now = datetime.utcnow()
+        for item in items or []:
+            digest = item.get("_hash")
+            if not digest:
+                continue
+            try:
+                await db.secret_scan_files.update_one(
+                    {"project_id": project_id, "file_hash": digest},
+                    {"$set": {
+                        "project_id": project_id,
+                        "file_hash": digest,
+                        "rel_path": item.get("rel_path") or "",
+                        "url": item.get("url") or "",
+                        "host": item.get("host") or "",
+                        "scanner": scanner,
+                        "scanned_at": now,
+                    }},
+                    upsert=True,
+                )
+            except Exception as exc:
+                logger.debug("Could not record secret scan ledger entry: %s", exc)
 
     @staticmethod
     def parse_trufflehog_output(
@@ -303,7 +390,7 @@ class SecretsProvider(BaseProvider):
             return ["wsl", "-e", tool_path]
         return [tool_path]
 
-    async def _run_tool(self, args: List[str], timeout: int) -> Tuple[int, str, str]:
+    async def _run_tool(self, args: List[str], timeout: Optional[int]) -> Tuple[int, str, str]:
         import asyncio
         from app.job_control import register_process, unregister_process, kill_process_tree
 
@@ -348,6 +435,8 @@ class SecretsProvider(BaseProvider):
         project_config: Optional[Dict[str, Any]] = None,
         extra_files: Optional[List[Dict[str, Any]]] = None,
         scope: Optional[Dict[str, List[str]]] = None,
+        target_hosts: Optional[List[str]] = None,
+        only_new: bool = True,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         cfg = get_phase8_config(project_config)["secrets_scan"]
         scope_cfg = scope if scope is not None else (project_config or {}).get("scope")
@@ -361,23 +450,64 @@ class SecretsProvider(BaseProvider):
             yield {"type": "scan_summary", "provider": "secrets", "status": "SKIPPED", "count": 0}
             return
 
-        max_files = int(cfg.get("max_files", 500) or 500)
-        timeout = int(cfg.get("timeout_seconds", 180) or 180)
+        # 0 (or negative) means no file-count cap: scan every stored file.
+        try:
+            max_files = int(cfg.get("max_files", 0) or 0)
+        except (TypeError, ValueError):
+            max_files = 0
+        try:
+            timeout = int(cfg.get("timeout_seconds", 3600) or 0)
+        except (TypeError, ValueError):
+            timeout = 3600
 
-        selected: List[Dict[str, Any]] = []
+        # Optional targeted scan: restrict candidate files to these hosts.
+        target_set = set()
+        for target in target_hosts or []:
+            value = str(target or "").strip().lower()
+            if not value:
+                continue
+            if "://" in value:
+                value = urlparse(value).hostname or ""
+            value = value.split("/")[0].split(":")[0]
+            if value:
+                target_set.add(value)
+
+        def target_ok(host: str, url: str) -> bool:
+            if not target_set:
+                return True
+            host_l = str(host or "").strip().lower()
+            url_host = (urlparse(url).hostname or "").lower() if url else ""
+            for target in target_set:
+                if host_l == target or url_host == target:
+                    return True
+                if host_l and host_l.endswith("." + target):
+                    return True
+            return False
+
+        ledger_db = None
         if project_id:
             try:
                 from app.database import get_database
-                db = get_database()
-                cursor = db.assets.find({
+                ledger_db = get_database()
+            except Exception:
+                ledger_db = None
+
+        selected: List[Dict[str, Any]] = []
+        if ledger_db is not None and project_id:
+            try:
+                cursor = ledger_db.assets.find({
                     "project_id": project_id,
                     "$or": [
                         {"metadata.response_body_path": {"$nin": [None, ""]}},
                         {"metadata.body_path": {"$nin": [None, ""]}},
                     ],
                 })
-                assets = await cursor.to_list(length=max_files * 3)
-                selected.extend(self.select_scannable_files(assets, scope_cfg))
+                # No cap: inspect every stored response/JS body in the project.
+                assets = await cursor.to_list(length=200000)
+                selected.extend(
+                    item for item in self.select_scannable_files(assets, scope_cfg)
+                    if target_ok(item.get("host", ""), item.get("url", ""))
+                )
             except Exception as exc:
                 logger.debug("Secret scan asset query failed: %s", exc)
 
@@ -393,11 +523,15 @@ class SecretsProvider(BaseProvider):
             check_val = extra.get("url") or extra.get("host") or ""
             if scope_cfg and check_val and not is_in_scope(check_val, scope_cfg):
                 continue
+            host = str(extra.get("host") or "").lower()
+            url = str(extra.get("url") or "")
+            if not target_ok(host, url):
+                continue
             selected.append({
                 "path": full_path,
                 "rel_path": rel_path,
-                "url": str(extra.get("url") or ""),
-                "host": str(extra.get("host") or "").lower(),
+                "url": url,
+                "host": host,
                 "source": extra.get("source") or "js_analysis",
             })
 
@@ -408,9 +542,46 @@ class SecretsProvider(BaseProvider):
                 continue
             seen.add(item["path"])
             deduped.append(item)
-        selected = deduped[:max_files]
+        selected = deduped
+
+        # Content-hash ledger: skip files already scanned in previous runs.
+        scanned_hashes = set()
+        if only_new and ledger_db is not None and project_id:
+            scanned_hashes = await self._load_scanned_hashes(ledger_db, project_id)
+        new_selected: List[Dict[str, Any]] = []
+        skipped_files = 0
+        for item in selected:
+            digest = sha256_file(item["path"])
+            if not digest:
+                continue
+            item["_hash"] = digest
+            if only_new and digest in scanned_hashes:
+                skipped_files += 1
+                continue
+            new_selected.append(item)
+        selected = new_selected
+        if max_files > 0:
+            selected = selected[:max_files]
 
         if not selected:
+            if skipped_files:
+                yield {
+                    "type": "log",
+                    "message": (
+                        f"[*] Secret Scanning: all {skipped_files} stored file(s) were "
+                        "already scanned; no new files to inspect."
+                    ),
+                }
+                yield {
+                    "type": "scan_summary",
+                    "provider": "secrets",
+                    "status": "completed",
+                    "count": 0,
+                    "files_scanned": 0,
+                    "files_skipped": skipped_files,
+                    "reason": "no_new_files",
+                }
+                return
             yield {"type": "log", "message": "Secret Scanning: no stored in-scope response bodies available."}
             yield {"type": "scan_summary", "provider": "secrets", "status": "SKIPPED", "count": 0, "reason": "no_files"}
             return
@@ -427,7 +598,11 @@ class SecretsProvider(BaseProvider):
 
         yield {
             "type": "log",
-            "message": f"[*] Secret Scanning: inspecting {len(selected)} in-scope file(s) (scanner: {'trufflehog' if trufflehog_path else 'gitleaks'})...",
+            "message": (
+                f"[*] Secret Scanning: inspecting {len(selected)} new/changed file(s) "
+                f"({skipped_files} already scanned) with "
+                f"{'trufflehog' if trufflehog_path else 'gitleaks'}..."
+            ),
         }
 
         file_map = {item["path"]: item for item in selected}
@@ -441,22 +616,74 @@ class SecretsProvider(BaseProvider):
                 self.wsl_path_convert(item["path"]) if platform.system().lower() == "windows" else item["path"]
                 for item in selected
             ]
-            cmd = [*self._tool_prefix(trufflehog_path), "filesystem", *file_args, "--json", "--no-verification"]
-            yield {"type": "log", "message": self.format_cmd_log([cmd[0], cmd[1], "filesystem", f"<{len(selected)} files>", "--json", "--no-verification"])}
-            rc, out, err = await self._run_tool(cmd, timeout=timeout)
-            if rc in (0, 183):
-                findings = self.parse_trufflehog_output(out.splitlines(), file_map)
-            else:
-                # Scanner stdout/stderr may contain raw secrets; never log or
-                # persist it. Only the exit code is reported.
+            # Windows/WSL command lines are limited (~32k chars). Passing every
+            # file at once fails with WinError 206 on large scans, so split the
+            # list into bounded chunks and aggregate their JSONL output.
+            chunk_paths_list = chunk_paths_for_command(file_args)
+            chunks: List[Tuple[List[str], List[Dict[str, Any]]]] = []
+            offset = 0
+            for chunk_paths in chunk_paths_list:
+                chunk_items = selected[offset:offset + len(chunk_paths)]
+                offset += len(chunk_paths)
+                chunks.append((chunk_paths, chunk_items))
+
+            yield {
+                "type": "log",
+                "message": (
+                    f"[*] Secret Scanning: running trufflehog in {len(chunks)} chunk(s) "
+                    f"over {len(file_args)} new/changed file(s)..."
+                ),
+            }
+            combined_lines: List[str] = []
+            deadline = (time.monotonic() + timeout) if timeout > 0 else None
+            for chunk_idx, (chunk_paths, chunk_items) in enumerate(chunks, start=1):
+                if deadline is not None:
+                    remaining = int(deadline - time.monotonic())
+                    if remaining <= 0:
+                        yield {
+                            "type": "log",
+                            "message": "[!] Secret scanning time budget exhausted; keeping partial results (unscanned files will be scanned next run).",
+                        }
+                        break
+                else:
+                    remaining = None
+                cmd = [
+                    *self._tool_prefix(trufflehog_path),
+                    "filesystem", *chunk_paths,
+                    "--json", "--no-verification",
+                ]
                 yield {
-                    "type": "stage_error",
-                    "stage": "Secret Scanning (trufflehog)",
-                    "tool": "trufflehog",
-                    "returncode": rc,
-                    "message": f"trufflehog exited with code {rc}; scanner output withheld (may contain secrets)",
+                    "type": "log",
+                    "message": self.format_cmd_log([
+                        *self._tool_prefix(trufflehog_path),
+                        "filesystem",
+                        f"<{len(chunk_paths)} files, chunk {chunk_idx}/{len(chunks)}>",
+                        "--json", "--no-verification",
+                    ]),
                 }
-                findings = self.parse_trufflehog_output(out.splitlines(), file_map)
+                rc, out, err = await self._run_tool(cmd, timeout=remaining)
+                if out:
+                    combined_lines.extend(out.splitlines())
+                if rc in (0, 183):
+                    # Only mark successfully scanned chunks so a timeout/error
+                    # leaves the remaining files eligible for the next run.
+                    await self._record_scanned_files(
+                        ledger_db, project_id, chunk_items, "trufflehog"
+                    )
+                else:
+                    # Scanner stdout/stderr may contain raw secrets; never log or
+                    # persist it. Only the exit code is reported.
+                    yield {
+                        "type": "stage_error",
+                        "stage": "Secret Scanning (trufflehog)",
+                        "tool": "trufflehog",
+                        "returncode": rc,
+                        "message": (
+                            f"trufflehog chunk {chunk_idx}/{len(chunks)} exited with "
+                            f"code {rc}; scanner output withheld (may contain secrets)"
+                        ),
+                    }
+            findings = self.parse_trufflehog_output(combined_lines, file_map)
         elif gitleaks_path:
             scanner = "gitleaks"
             tmp_dir = tempfile.mkdtemp(prefix="reconforge_gitleaks_")
@@ -482,7 +709,9 @@ class SecretsProvider(BaseProvider):
                     "--no-banner",
                 ]
                 yield {"type": "log", "message": self.format_cmd_log(cmd)}
-                rc, out, err = await self._run_tool(cmd, timeout=timeout)
+                rc, out, err = await self._run_tool(
+                    cmd, timeout=(timeout if timeout > 0 else None)
+                )
                 if os.path.isfile(report_path):
                     try:
                         with open(report_path, "r", encoding="utf-8", errors="replace") as rf:
@@ -490,6 +719,10 @@ class SecretsProvider(BaseProvider):
                         findings = self.parse_gitleaks_report(report, copy_map)
                     except Exception as parse_exc:
                         logger.debug("gitleaks report parse failed: %s", parse_exc)
+                if rc == 0:
+                    await self._record_scanned_files(
+                        ledger_db, project_id, selected, "gitleaks"
+                    )
                 if rc != 0 and not findings:
                     # Never include scanner output; it may contain raw secrets.
                     yield {
@@ -558,7 +791,15 @@ class SecretsProvider(BaseProvider):
             "status": "completed",
             "count": total,
             "files_scanned": len(selected),
+            "files_skipped": skipped_files,
             "scanner": scanner,
             "duration_seconds": int(time.time() - start_ts),
         }
-        yield {"type": "log", "message": f"[√] Secret Scanning complete: {total} masked secret candidate(s) from {len(selected)} file(s)."}
+        yield {
+            "type": "log",
+            "message": (
+                f"[√] Secret Scanning complete: {total} masked secret candidate(s) "
+                f"from {len(selected)} new file(s); {skipped_files} already-scanned "
+                "file(s) skipped."
+            ),
+        }

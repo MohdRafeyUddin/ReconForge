@@ -80,6 +80,14 @@ export interface ProjectSettingsModalProps {
     js_analysis?: { enabled?: boolean };
     secrets_scan?: { enabled?: boolean };
     tech_routing?: { enabled?: boolean };
+    katana_options?: {
+      depth?: number;
+      concurrency?: number;
+      timeout?: number;
+      max_duration_seconds?: number;
+      crawl_scope?: string;
+      max_hosts?: number;
+    };
     ffuf_options?: { enabled?: boolean; concurrency?: number; rate_strategy?: string };
     phase_switches?: Record<string, { enabled?: boolean; time_cap_seconds?: number }>;
   };
@@ -92,6 +100,7 @@ const PHASE_SWITCH_DEFS = [
     label: "DNS Brute Force + Permutations",
     cost: "High",
     defaultCap: 600,
+    defaultEnabled: false,
     description: "Puredns/alterx wordlist brute force and permutations on resolved domain names.",
   },
   {
@@ -99,6 +108,7 @@ const PHASE_SWITCH_DEFS = [
     label: "Waymore",
     cost: "Medium",
     defaultCap: 240,
+    defaultEnabled: true,
     description: "Supplemental historical URL extraction from archive indices.",
   },
   {
@@ -106,6 +116,7 @@ const PHASE_SWITCH_DEFS = [
     label: "FFUF Content Discovery",
     cost: "High",
     defaultCap: 600,
+    defaultEnabled: true,
     description: "Directory/file discovery on live priority hosts.",
   },
   {
@@ -113,13 +124,15 @@ const PHASE_SWITCH_DEFS = [
     label: "Arjun / x8 Parameter Discovery",
     cost: "Medium",
     defaultCap: 300,
-    description: "Hidden GET/POST parameter discovery on top-priority endpoints.",
+    defaultEnabled: false,
+    description: "On-demand only by default. Enable to run hidden GET/POST parameter discovery during full scans, or use targeted Arjun runs from the API tab.",
   },
   {
     key: "active_scanners",
     label: "Active Scanners (Nuclei, Dalfox, OpenRedirex)",
     cost: "Very High",
     defaultCap: 900,
+    defaultEnabled: false,
     description: "Still governed by the scan profile; recon skips all active passes.",
   },
   {
@@ -127,6 +140,7 @@ const PHASE_SWITCH_DEFS = [
     label: "GoWitness Screenshots",
     cost: "Medium",
     defaultCap: 300,
+    defaultEnabled: true,
     description: "Headless-browser screenshots of live HTTP hosts.",
   },
 ] as const;
@@ -135,7 +149,10 @@ type PhaseSwitchState = Record<string, { enabled: boolean; time_cap_seconds: num
 
 function defaultPhaseSwitchState(): PhaseSwitchState {
   return Object.fromEntries(
-    PHASE_SWITCH_DEFS.map((def) => [def.key, { enabled: false, time_cap_seconds: def.defaultCap }])
+    PHASE_SWITCH_DEFS.map((def) => [
+      def.key,
+      { enabled: def.defaultEnabled, time_cap_seconds: def.defaultCap },
+    ])
   );
 }
 
@@ -215,6 +232,11 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
   const [scanAllClusterMembers, setScanAllClusterMembers] = useState(false);
   const [portRange, setPortRange] = useState("1-10000");
   const [responseBodyMaxKb, setResponseBodyMaxKb] = useState(500);
+  const [katanaDepth, setKatanaDepth] = useState(2);
+  const [katanaConcurrency, setKatanaConcurrency] = useState(10);
+  const [katanaMaxDuration, setKatanaMaxDuration] = useState(0);
+  const [katanaCrawlScope, setKatanaCrawlScope] = useState("all");
+  const [katanaMaxHosts, setKatanaMaxHosts] = useState(50);
   const [enableRootExpansion, setEnableRootExpansion] = useState(false);
   const [maxPermutations, setMaxPermutations] = useState<number>(50000);
 
@@ -283,7 +305,7 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
       for (const def of PHASE_SWITCH_DEFS) {
         const stored = storedSwitches[def.key];
         nextSwitches[def.key] = {
-          enabled: Boolean(stored?.enabled),
+          enabled: stored ? Boolean(stored.enabled) : def.defaultEnabled,
           time_cap_seconds: Number(stored?.time_cap_seconds) || def.defaultCap,
         };
       }
@@ -318,6 +340,11 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
       setScanAllClusterMembers(Boolean(cl.scan_all_cluster_members));
       setPortRange(project.port_range || "1-10000");
       setResponseBodyMaxKb(project.response_body_max_kb || 500);
+      setKatanaDepth(Number(project.katana_options?.depth) || 2);
+      setKatanaConcurrency(Number(project.katana_options?.concurrency) || 10);
+      setKatanaMaxDuration(Number(project.katana_options?.max_duration_seconds) || 0);
+      setKatanaCrawlScope(project.katana_options?.crawl_scope || "all");
+      setKatanaMaxHosts(Number(project.katana_options?.max_hosts) || 50);
       setScanProfile(project.scan_profile === "recon_validation" ? "recon_validation" : "recon");
       setAssumeToolsInstalled(project.assume_tools_installed !== false);
       setEnableRootExpansion(Boolean(project.enable_root_expansion));
@@ -534,6 +561,13 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
         },
         port_range: portRange.trim() || "1-10000",
         response_body_max_kb: Number(responseBodyMaxKb) || 500,
+        katana_options: {
+          depth: Number(katanaDepth) || 2,
+          concurrency: Number(katanaConcurrency) || 10,
+          max_duration_seconds: Number(katanaMaxDuration) || 0,
+          crawl_scope: katanaCrawlScope,
+          max_hosts: Number(katanaMaxHosts) || 50,
+        },
         scan_profile: scanProfile,
         assume_tools_installed: assumeToolsInstalled,
         enable_root_expansion: enableRootExpansion,
@@ -1136,6 +1170,93 @@ export const ProjectSettingsModal: React.FC<ProjectSettingsModalProps> = ({
                     <p className="text-[10px] text-slate-500 font-mono mt-1">
                       Maximum HTTP response body size stored to disk per host (default: 500 KB, max 2048 KB). Stored per-project with automatic FIFO retention limits.
                     </p>
+                  </div>
+
+                  <div className="pt-4 border-t border-dark-border/60 space-y-4">
+                    <div>
+                      <h4 className="text-xs font-mono text-slate-200 font-bold uppercase tracking-wider">
+                        Katana Crawl Performance
+                      </h4>
+                      <p className="text-[11px] text-slate-400 font-mono mt-1 max-w-xl">
+                        Katana crawls all live hosts in a single batch process. Raise concurrency/rate for speed,
+                        reduce depth for shallower crawls, or set a max duration (0 = unlimited) to cap the crawl and
+                        keep partial results. Katana rate is set under Rate Limits.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="text-[10px] font-mono text-slate-400 uppercase">
+                          Depth (<code className="text-cyber-accent">-d</code>)
+                        </label>
+                        <input
+                          type="number"
+                          value={katanaDepth}
+                          onChange={(e) => setKatanaDepth(Number(e.target.value) || 2)}
+                          min={1}
+                          max={5}
+                          className="w-full mt-1 bg-dark-input border border-dark-border rounded p-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyber-accent"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-mono text-slate-400 uppercase">
+                          Concurrency (<code className="text-cyber-accent">-c</code>)
+                        </label>
+                        <input
+                          type="number"
+                          value={katanaConcurrency}
+                          onChange={(e) => setKatanaConcurrency(Number(e.target.value) || 10)}
+                          min={1}
+                          max={50}
+                          className="w-full mt-1 bg-dark-input border border-dark-border rounded p-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyber-accent"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-mono text-slate-400 uppercase">
+                          Max Duration (sec)
+                        </label>
+                        <input
+                          type="number"
+                          value={katanaMaxDuration}
+                          onChange={(e) => setKatanaMaxDuration(Number(e.target.value) || 0)}
+                          min={0}
+                          max={7200}
+                          className="w-full mt-1 bg-dark-input border border-dark-border rounded p-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyber-accent"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-[10px] font-mono text-slate-400 uppercase">
+                          Full-Scan Target Scope
+                        </label>
+                        <select
+                          value={katanaCrawlScope}
+                          onChange={(e) => setKatanaCrawlScope(e.target.value)}
+                          className="w-full mt-1 bg-dark-input border border-dark-border rounded p-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyber-accent"
+                        >
+                          <option value="all">All live hosts</option>
+                          <option value="representatives">Cluster representatives only</option>
+                          <option value="top_n">Top N live hosts</option>
+                        </select>
+                        <p className="text-[10px] text-slate-500 font-mono mt-1">
+                          Applies to full scans. Targeted Katana runs always crawl the hosts you select.
+                        </p>
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-mono text-slate-400 uppercase">
+                          Max Hosts (Top N)
+                        </label>
+                        <input
+                          type="number"
+                          value={katanaMaxHosts}
+                          onChange={(e) => setKatanaMaxHosts(Number(e.target.value) || 50)}
+                          min={1}
+                          max={1000}
+                          disabled={katanaCrawlScope !== "top_n"}
+                          className="w-full mt-1 bg-dark-input border border-dark-border rounded p-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyber-accent disabled:opacity-40"
+                        />
+                      </div>
+                    </div>
                   </div>
 
                   <div className="pt-4 border-t border-dark-border/60">

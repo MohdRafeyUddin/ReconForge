@@ -3,6 +3,8 @@ import { Search, Download } from "lucide-react";
 import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
 import { Pagination, usePagination } from "../Common/Pagination";
 import { FetchBodyButton } from "./FetchBodyButton";
+import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
+import { RowMarkButtons } from "../Common/RowMarkButtons";
 
 export interface NormalizedUrlRecord {
   original_url: string;
@@ -36,6 +38,7 @@ const download = (content: string, filename: string) => {
 };
 
 export const NormalizedUrlTab: React.FC<NormalizedUrlTabProps> = ({ records, projectId, projectName = "project" }) => {
+  const { getMark, setMark } = useRowMarks(projectId);
   const [search, setSearch] = useState("");
   const [showExport, setShowExport] = useState(false);
 
@@ -111,8 +114,9 @@ export const NormalizedUrlTab: React.FC<NormalizedUrlTabProps> = ({ records, pro
                  (r.source && r.source.toLowerCase() === search.trim().toLowerCase()))
               );
 
+              const mark = getMark("normalized_urls", r.normalized_url);
               return (
-                <tr key={idx} className="border-b border-dark-border hover:bg-dark-hover/30 transition-colors">
+                <tr key={idx} className={`border-b border-dark-border hover:bg-dark-hover/30 transition-colors ${rowMarkClass(mark)}`}>
                   <td className="p-4 font-mono text-slate-400 break-all max-w-xs">
                     <a href={r.original_url} target="_blank" rel="noopener noreferrer" className="hover:text-cyber-accent hover:underline transition-colors">
                       <HighlightText text={r.original_url} highlight={search} />
@@ -135,7 +139,13 @@ export const NormalizedUrlTab: React.FC<NormalizedUrlTabProps> = ({ records, pro
                     )}
                   </td>
                   <td className="p-4 text-slate-500 font-mono">
-                    <HighlightText text={r.source || "uro"} highlight={search} />
+                    <div className="flex items-center justify-between gap-2">
+                      <HighlightText text={r.source || "uro"} highlight={search} />
+                      <RowMarkButtons
+                        mark={mark}
+                        onChange={(next) => setMark("normalized_urls", r.normalized_url, next)}
+                      />
+                    </div>
                   </td>
                 </tr>
               );

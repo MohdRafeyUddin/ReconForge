@@ -2,6 +2,8 @@ import React, { useState, useMemo, useEffect } from "react";
 import { Search, Download, ChevronDown, ChevronRight, Copy, AlertCircle } from "lucide-react";
 import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
 import { Pagination, usePagination } from "../Common/Pagination";
+import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
+import { RowMarkButtons } from "../Common/RowMarkButtons";
 
 export interface NucleiFindingRecord {
   template_id?: string;
@@ -39,6 +41,7 @@ export interface NucleiFindingRecord {
 interface NucleiTabProps {
   findings: NucleiFindingRecord[];
   projectName?: string;
+  projectId?: string;
   initialSeverityFilter?: string | null;
 }
 
@@ -62,8 +65,10 @@ const getSeverityClass = (sev: string) =>
 export const NucleiTab: React.FC<NucleiTabProps> = ({
   findings,
   projectName = "project",
+  projectId,
   initialSeverityFilter = null,
 }) => {
+  const { getMark, setMark } = useRowMarks(projectId);
   const [search, setSearch] = useState("");
   const [filterSeverity, setFilterSeverity] = useState("all");
   const [filterHost, setFilterHost] = useState("all");
@@ -358,12 +363,13 @@ export const NucleiTab: React.FC<NucleiTabProps> = ({
                    (f.tags && f.tags.some((t: string) => t.toLowerCase() === search.trim().toLowerCase())))
                 );
 
+                const mark = getMark("nuclei", uniqueId);
                 return (
                   <React.Fragment key={uniqueId}>
                     <tr
                       className={`border-b border-dark-border/50 hover:bg-dark-hover/30 transition-colors font-mono text-[11px] ${
                         isExpanded ? "bg-dark-hover/10" : ""
-                      }`}
+                      } ${rowMarkClass(mark)}`}
                     >
                       <td className="p-4 text-center">
                         <button
@@ -436,7 +442,15 @@ export const NucleiTab: React.FC<NucleiTabProps> = ({
                         {f.timestamp ? new Date(f.timestamp).toLocaleTimeString() : "-"}
                       </td>
                       <td className="p-4 text-slate-400">{f.pass_name || "-"}</td>
-                      <td className="p-4 text-cyber-success font-semibold">Active</td>
+                      <td className="p-4 text-cyber-success font-semibold">
+                        <div className="flex items-center gap-2">
+                          <span>Active</span>
+                          <RowMarkButtons
+                            mark={mark}
+                            onChange={(next) => setMark("nuclei", uniqueId, next)}
+                          />
+                        </div>
+                      </td>
                     </tr>
 
                     {/* Expandable Details Area */}

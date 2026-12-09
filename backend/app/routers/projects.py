@@ -128,6 +128,7 @@ async def create_project(project_in: ProjectCreate):
         "nuclei_options": project_in.nuclei_options,
         "tech_routing": project_in.tech_routing,
         "nmap_options": project_in.nmap_options,
+        "katana_options": project_in.katana_options,
         "ffuf_options": project_in.ffuf_options,
         "screenshot_options": project_in.screenshot_options,
         "owner_id": "local",
@@ -280,6 +281,7 @@ async def delete_project(project_id: str):
         "scan_runs",
         "scan_diffs",
         "scan_checkpoints",
+        "secret_scan_files",
         "system_locks",
     )
     deleted_counts = {}

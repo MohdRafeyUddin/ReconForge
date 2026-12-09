@@ -83,14 +83,21 @@ class GauProvider(BaseProvider):
                 
             # Read stdout with timeout protection (300 seconds)
             timeout = 300
-            loop = asyncio.get_event_loop()
-            
+            loop = asyncio.get_running_loop()
+            deadline = time.monotonic() + timeout
+
             async def read_stream():
                 nonlocal urls_found_count
                 assert process.stdout is not None
                 while True:
                     await check_job_status()
-                    line = await loop.run_in_executor(None, process.stdout.readline)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError()
+                    line = await asyncio.wait_for(
+                        loop.run_in_executor(None, process.stdout.readline),
+                        timeout=remaining,
+                    )
                     if not line:
                         break
                     url = line.strip()

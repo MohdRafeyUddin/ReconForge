@@ -659,15 +659,26 @@ const MainDashboard: React.FC = () => {
 
       const originalUrls: { original_url: string; normalized_url: string; duplicate_removed: boolean; source: string }[] = [];
 
-      // 1. Merge subdomains and assets so core target subdomains and hosts are guaranteed present
+      // 1. Merge subdomains and assets so core target subdomains and hosts are guaranteed present.
+      // Keys are type-aware: secret findings, screenshots, historical URLs, etc. must not
+      // collide with the subdomain record for the same hostname.
+      const assetMergeKey = (a: any): string => {
+        const type = String(a?.type || "subdomain").toLowerCase();
+        const isHostAsset = type === "subdomain" || type === "host";
+        const identity = isHostAsset
+          ? (a?.domain || a?.value || a?.id)
+          : (a?.value || a?.id || a?.domain);
+        return `${type}:${identity ?? ""}`;
+      };
       const combinedAssetMap = new Map<string, any>();
       (subdomainList || []).forEach((sub: any) => {
         if (sub && sub.domain) {
-          combinedAssetMap.set(sub.domain, sub);
+          const subAsset = { ...sub, type: sub.type || "subdomain" };
+          combinedAssetMap.set(assetMergeKey(subAsset), subAsset);
         }
       });
       (assetList || []).forEach((a: any) => {
-        const key = a.domain || a.value || a.id;
+        const key = assetMergeKey(a);
         if (!combinedAssetMap.has(key)) {
           combinedAssetMap.set(key, a);
         } else {
@@ -2337,7 +2348,7 @@ const MainDashboard: React.FC = () => {
             )}
 
             {activeTab === "subdomains" && (
-              <SubdomainsTab subdomains={subdomains} />
+              <SubdomainsTab subdomains={subdomains} projectId={activeProject.id} />
             )}
 
             {activeTab === "inventory" && (

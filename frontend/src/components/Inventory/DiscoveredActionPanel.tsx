@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Play, RefreshCw, Camera, FileCode2, Crosshair, Clock, CheckCircle2, XCircle } from "lucide-react";
+import { Play, RefreshCw, Camera, FileCode2, Crosshair, Clock, CheckCircle2, XCircle, Globe, KeyRound } from "lucide-react";
 import { apiCall } from "../../services/api";
 
-type DiscoveredAction = "screenshots" | "js_files" | "ffuf_arjun";
+type DiscoveredAction = "screenshots" | "js_files" | "ffuf_arjun" | "katana" | "secrets";
 
 interface MinimalAsset {
   id?: string;
@@ -13,7 +13,7 @@ interface MinimalAsset {
   metadata?: Record<string, any>;
 }
 
-type ResultTab = "screenshots" | "js_files" | "content_discovery";
+type ResultTab = "screenshots" | "js_files" | "content_discovery" | "assets" | "secrets";
 
 interface DiscoveredActionPanelProps {
   projectId?: string;
@@ -274,7 +274,11 @@ export const DiscoveredActionPanel: React.FC<DiscoveredActionPanelProps> = ({
       ? { tab: "screenshots", label: "Screenshots" }
       : completedTool === "js_files"
         ? { tab: "js_files", label: "JS Files" }
-        : { tab: "content_discovery", label: "Content Discovery" };
+        : completedTool === "katana"
+          ? { tab: "assets", label: "Assets" }
+          : completedTool === "secrets"
+            ? { tab: "secrets", label: "Secrets" }
+            : { tab: "content_discovery", label: "Content Discovery" };
 
   const runAction = async () => {
     if (!selectedHost || extractedUrls.length === 0) return;
@@ -302,6 +306,8 @@ export const DiscoveredActionPanel: React.FC<DiscoveredActionPanelProps> = ({
     { id: "screenshots", label: "Screenshots", icon: <Camera className="w-3.5 h-3.5" /> },
     { id: "js_files", label: "JS Files", icon: <FileCode2 className="w-3.5 h-3.5" /> },
     { id: "ffuf_arjun", label: "FFUF + Arjun", icon: <Crosshair className="w-3.5 h-3.5" /> },
+    { id: "katana", label: "Katana Crawl", icon: <Globe className="w-3.5 h-3.5" /> },
+    { id: "secrets", label: "Secret Scan", icon: <KeyRound className="w-3.5 h-3.5" /> },
   ];
 
   return (
@@ -346,7 +352,7 @@ export const DiscoveredActionPanel: React.FC<DiscoveredActionPanelProps> = ({
 
         <div>
           <label className="text-[10px] font-mono text-slate-400 uppercase block mb-1">Action</label>
-          <div className="grid grid-cols-3 gap-1">
+          <div className="grid grid-cols-2 gap-1">
             {actions.map((item) => (
               <button
                 key={item.id}

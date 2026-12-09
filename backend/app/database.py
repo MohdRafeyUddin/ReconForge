@@ -277,6 +277,7 @@ class MockDb:
         self.scan_runs = MockCollection("scan_runs")
         self.run_assets = MockCollection("run_assets")
         self.scan_checkpoints = MockCollection("scan_checkpoints")
+        self.secret_scan_files = MockCollection("secret_scan_files")
 
 
 class Database:
@@ -354,6 +355,11 @@ async def connect_to_mongo():
             "job_id",
             unique=True,
             name="scan_checkpoints_job_id_unique",
+        )
+        await db_helper.db.secret_scan_files.create_index(
+            [("project_id", 1), ("file_hash", 1)],
+            unique=True,
+            name="secret_scan_files_proj_hash_unique",
         )
         logger.info("[✓] Database indexes initialized successfully.")
     except Exception as idx_err:

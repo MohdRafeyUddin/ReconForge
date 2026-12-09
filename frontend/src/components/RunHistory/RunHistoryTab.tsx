@@ -4,6 +4,8 @@ import { apiCall } from "../../services/api";
 import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
 import { PhaseTree } from "../Pipeline/PhaseTree";
 import { derivePhaseTree, phaseLabel, resumePhaseFromCheckpoint } from "../../constants/pipelinePhases";
+import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
+import { RowMarkButtons } from "../Common/RowMarkButtons";
 
 interface ScanRun {
   job_id: string;
@@ -105,6 +107,7 @@ interface RunHistoryTabProps {
 }
 
 export const RunHistoryTab: React.FC<RunHistoryTabProps> = ({ projectId, onResumeRequested }) => {
+  const { getMark, setMark } = useRowMarks(projectId);
   const [runs, setRuns] = useState<ScanRun[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -610,8 +613,9 @@ export const RunHistoryTab: React.FC<RunHistoryTabProps> = ({ projectId, onResum
                        (r.scan_profile && r.scan_profile.toLowerCase() === runsSearch.trim().toLowerCase()))
                     );
 
+                    const mark = getMark("runs", r.job_id);
                     return (
-                      <tr key={r.job_id} className="border-b border-dark-border hover:bg-dark-hover/30 transition-colors">
+                      <tr key={r.job_id} className={`border-b border-dark-border hover:bg-dark-hover/30 transition-colors ${rowMarkClass(mark)}`}>
                         <td className="p-3 font-bold text-slate-200">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <HighlightText text={r.job_id.slice(-8)} highlight={runsSearch} />
@@ -649,13 +653,19 @@ export const RunHistoryTab: React.FC<RunHistoryTabProps> = ({ projectId, onResum
                           {r.counts?.findings ?? 0}
                         </td>
                         <td className="p-3 text-right">
-                          <button
-                            onClick={() => openRunDetails(r)}
-                            className="px-2.5 py-1 bg-dark-bg hover:bg-dark-hover border border-dark-border text-cyber-accent rounded text-[11px] font-bold transition-all flex items-center gap-1 ml-auto cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Inspect</span>
-                          </button>
+                          <div className="flex items-center justify-end gap-2">
+                            <RowMarkButtons
+                              mark={mark}
+                              onChange={(next) => setMark("runs", r.job_id, next)}
+                            />
+                            <button
+                              onClick={() => openRunDetails(r)}
+                              className="px-2.5 py-1 bg-dark-bg hover:bg-dark-hover border border-dark-border text-cyber-accent rounded text-[11px] font-bold transition-all flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Inspect</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );

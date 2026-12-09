@@ -103,8 +103,8 @@ class ProjectBase(BaseModel):
     js_analysis: Optional[Dict[str, Any]] = Field(
         default_factory=lambda: {
             "enabled": True,
-            "max_files_fast": 25,
-            "max_files_deep": 100,
+            "max_files_fast": 0,
+            "max_files_deep": 0,
             "max_file_kb": 500,
             "timeout_seconds": 15,
             "sourcemaps_deep_only": True,
@@ -112,7 +112,7 @@ class ProjectBase(BaseModel):
         }
     )
     secrets_scan: Optional[Dict[str, Any]] = Field(
-        default_factory=lambda: {"enabled": True, "max_files": 500, "timeout_seconds": 180}
+        default_factory=lambda: {"enabled": True, "max_files": 0, "timeout_seconds": 3600}
     )
     cloud_enum: Optional[Dict[str, Any]] = Field(
         default_factory=lambda: {"enabled": False, "max_keywords": 10, "timeout_seconds": 180}
@@ -135,6 +135,16 @@ class ProjectBase(BaseModel):
             "timeout_seconds": 15,
             "version_light": True,
             "priority": "interesting",
+        }
+    )
+    katana_options: Optional[Dict[str, Any]] = Field(
+        default_factory=lambda: {
+            "depth": 2,
+            "concurrency": 10,
+            "timeout": 10,
+            "max_duration_seconds": 0,
+            "crawl_scope": "all",
+            "max_hosts": 50,
         }
     )
     ffuf_options: Optional[Dict[str, Any]] = Field(
@@ -183,6 +193,7 @@ class ProjectUpdate(BaseModel):
     nuclei_options: Optional[Dict[str, Any]] = None
     tech_routing: Optional[Dict[str, Any]] = None
     nmap_options: Optional[Dict[str, Any]] = None
+    katana_options: Optional[Dict[str, Any]] = None
     ffuf_options: Optional[Dict[str, Any]] = None
     screenshot_options: Optional[Dict[str, Any]] = None
 

@@ -2,6 +2,8 @@ import React, { useState, useMemo } from "react";
 import { Search, Download, ShieldAlert } from "lucide-react";
 import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
 import { Pagination, usePagination } from "../Common/Pagination";
+import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
+import { RowMarkButtons } from "../Common/RowMarkButtons";
 
 export interface TakeoverRecord {
   subdomain: string;
@@ -17,6 +19,7 @@ export interface TakeoverRecord {
 interface TakeoverTabProps {
   records: TakeoverRecord[];
   projectName?: string;
+  projectId?: string;
 }
 
 const escapeCSV = (val: any): string => {
@@ -37,7 +40,8 @@ const download = (content: string, filename: string) => {
   URL.revokeObjectURL(url);
 };
 
-export const TakeoverTab: React.FC<TakeoverTabProps> = ({ records, projectName = "project" }) => {
+export const TakeoverTab: React.FC<TakeoverTabProps> = ({ records, projectName = "project", projectId }) => {
+  const { getMark, setMark } = useRowMarks(projectId);
   const [search, setSearch] = useState("");
   const [filterStatus, setFilterStatus] = useState("all");
   const [showExport, setShowExport] = useState(false);
@@ -124,11 +128,12 @@ export const TakeoverTab: React.FC<TakeoverTabProps> = ({ records, projectName =
               <th className="p-4">Status</th>
               <th className="p-4">Confidence & Cross-Check</th>
               <th className="p-4">Last Checked</th>
+              <th className="p-4 w-20">Mark</th>
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
-              <tr><td colSpan={5} className="p-8 text-center text-slate-500 uppercase tracking-widest font-mono">
+              <tr><td colSpan={6} className="p-8 text-center text-slate-500 uppercase tracking-widest font-mono">
                 {records.length === 0 ? "No takeover data — run a scan with Subzy enabled" : "No records match filter"}
               </td></tr>
             ) : pageItems.map((r, idx) => {
@@ -140,8 +145,9 @@ export const TakeoverTab: React.FC<TakeoverTabProps> = ({ records, projectName =
                  (r.confidence && r.confidence.toLowerCase() === search.trim().toLowerCase()))
               );
 
+              const mark = getMark("takeovers", r.subdomain);
               return (
-                <tr key={`${r.subdomain}-${idx}`} className={`border-b border-dark-border hover:bg-dark-hover/30 transition-colors ${r.status === "Vulnerable" ? "bg-cyber-danger/[0.03]" : ""}`}>
+                <tr key={`${r.subdomain}-${idx}`} className={`border-b border-dark-border hover:bg-dark-hover/30 transition-colors ${r.status === "Vulnerable" ? "bg-cyber-danger/[0.03]" : ""} ${rowMarkClass(mark)}`}>
                   <td className="p-4 font-bold text-slate-200 font-mono">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <a
@@ -206,6 +212,12 @@ export const TakeoverTab: React.FC<TakeoverTabProps> = ({ records, projectName =
                     </div>
                   </td>
                   <td className="p-4 text-slate-500 font-mono">{r.last_checked ? new Date(r.last_checked * 1000).toLocaleString() : "—"}</td>
+                  <td className="p-4">
+                    <RowMarkButtons
+                      mark={mark}
+                      onChange={(next) => setMark("takeovers", r.subdomain, next)}
+                    />
+                  </td>
                 </tr>
               );
             })}

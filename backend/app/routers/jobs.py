@@ -400,6 +400,7 @@ async def run_discovery_job(
             "nuclei_options": project.get("nuclei_options") if project else None,
             "tech_routing": project.get("tech_routing") if project else None,
             "nmap_options": project.get("nmap_options") if project else None,
+            "katana_options": project.get("katana_options") if project else None,
             "ffuf_options": (project.get("ffuf_options") if project else None) or {"enabled": True, "concurrency": 3, "rate_strategy": "split"},
             "screenshot_options": project.get("screenshot_options") if project else None,
         }
@@ -1907,7 +1908,7 @@ async def reset_job(job_id: str):
 
     deleted_counts = {}
     if project_id:
-        for collection in ("assets", "jobs", "run_assets", "scan_runs", "scan_diffs", "scan_checkpoints", "system_locks"):
+        for collection in ("assets", "jobs", "run_assets", "scan_runs", "scan_diffs", "scan_checkpoints", "secret_scan_files", "system_locks"):
             try:
                 result = await db[collection].delete_many({"project_id": project_id})
                 deleted_counts[collection] = result.deleted_count
@@ -1957,14 +1958,14 @@ async def reset_job(job_id: str):
 class TargetedRunRequest(BaseModel):
     tool: str = Field(
         ...,
-        description="ffuf, arjun, naabu, screenshots, js_files or ffuf_arjun",
+        description="ffuf, arjun, katana, secrets, naabu, screenshots, js_files or ffuf_arjun",
     )
     hosts: List[str] = Field(default_factory=list)
     port_range: Optional[str] = None
     time_cap_seconds: Optional[int] = None
 
 
-TARGETED_TOOLS = {"ffuf", "arjun", "naabu", "screenshots", "js_files", "ffuf_arjun"}
+TARGETED_TOOLS = {"ffuf", "arjun", "katana", "secrets", "naabu", "screenshots", "js_files", "ffuf_arjun"}
 TARGETED_URL_ASSET_TYPES = {"content_path", "historical_url", "param"}
 
 
@@ -2156,6 +2157,8 @@ async def run_targeted_job(
     targeted_exec_phase = {
         "ffuf": "content_discovery",
         "arjun": "param_discovery",
+        "katana": "crawling",
+        "secrets": "secret_scan",
         "naabu": "port_scanning",
         "screenshots": "screenshots",
         "js_files": "js_analysis",
@@ -2308,6 +2311,43 @@ async def run_targeted_job(
                 yield ev
 
         gen_factory = _screenshot_events
+    elif tool == "secrets":
+        from urllib.parse import urlparse as _urlparse
+        from app.providers.secrets_provider import SecretsProvider
+
+        provider = SecretsProvider()
+        host_targets: List[str] = []
+        for target in targets:
+            hostname = (_urlparse(target).hostname or "").lower().strip()
+            if hostname and hostname not in host_targets:
+                host_targets.append(hostname)
+        secrets_cfg = dict(project.get("secrets_scan") or {})
+        secrets_project_config = {
+            "project_id": project_id,
+            "scope": scope,
+            "secrets_scan": secrets_cfg,
+        }
+        gen_factory = lambda: provider.scan(
+            seed_domains=None,
+            project_config=secrets_project_config,
+            target_hosts=host_targets,
+            only_new=True,
+        )
+    elif tool == "katana":
+        from app.providers.katana_provider import KatanaProvider
+
+        provider = KatanaProvider()
+        # Targeted runs explicitly choose their hosts, so ignore the full-scan
+        # crawl_scope and crawl every selected URL.
+        katana_options = dict(project.get("katana_options") or {})
+        katana_options["crawl_scope"] = "all"
+        gen_factory = lambda: provider.discover(
+            targets,
+            rate_limit=rate_limit,
+            custom_headers=custom_headers,
+            scope=scope,
+            options=katana_options,
+        )
     elif tool == "js_files":
         from app.providers.subjs_provider import SubjsProvider
 

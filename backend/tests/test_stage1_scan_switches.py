@@ -74,8 +74,10 @@ async def wait_for_job(db, job_id, timeout: float = 5.0):
 # ==============================================================================
 
 @pytest.mark.asyncio
-async def test_phase_switches_default_off_and_persist_real_mongo():
+async def test_phase_switches_defaults_and_persist_real_mongo():
     client, db, old_db, old_is_mock = await setup_real_test_db()
+    default_on = {"waymore", "ffuf", "screenshots"}
+    default_off = {"dns_bruteforce", "param_discovery", "active_scanners"}
     try:
         async with api_client() as ac:
             created = await ac.post("/api/v1/projects", json={
@@ -87,13 +89,15 @@ async def test_phase_switches_default_off_and_persist_real_mongo():
             project = created.json()
             switches = project.get("phase_switches") or {}
             assert set(switches.keys()) == set(PHASE_SWITCH_DEFAULTS.keys())
-            assert all(sw.get("enabled") is False for sw in switches.values())
+            assert {k for k, sw in switches.items() if sw.get("enabled")} == default_on
+            assert {k for k, sw in switches.items() if not sw.get("enabled")} == default_off
             assert switches["ffuf"]["time_cap_seconds"] == PHASE_SWITCH_DEFAULTS["ffuf"]["time_cap_seconds"]
 
             updated = await ac.put(f"/api/v1/projects/{project['id']}", json={
                 "phase_switches": {
                     "ffuf": {"enabled": True, "time_cap_seconds": 123},
                     "active_scanners": {"enabled": True, "time_cap_seconds": 99999},
+                    "waymore": {"enabled": False, "time_cap_seconds": 240},
                 }
             })
             assert updated.status_code == 200, updated.text
@@ -103,18 +107,26 @@ async def test_phase_switches_default_off_and_persist_real_mongo():
             assert body["phase_switches"]["active_scanners"]["enabled"] is True
             # Time caps are clamped to 2 hours.
             assert body["phase_switches"]["active_scanners"]["time_cap_seconds"] == 7200
-            for key in set(PHASE_SWITCH_DEFAULTS) - {"ffuf", "active_scanners"}:
-                assert body["phase_switches"][key]["enabled"] is False
+            assert body["phase_switches"]["waymore"]["enabled"] is False
+            assert body["phase_switches"]["param_discovery"]["enabled"] is False
+            assert body["phase_switches"]["screenshots"]["enabled"] is True
+            assert body["phase_switches"]["dns_bruteforce"]["enabled"] is False
 
             stored = await db.projects.find_one({"_id": ObjectId(project["id"])})
             assert stored["phase_switches"]["ffuf"]["enabled"] is True
+            assert stored["phase_switches"]["waymore"]["enabled"] is False
     finally:
         await teardown_real_test_db(client, db, old_db, old_is_mock)
 
 
 def test_phase_switch_normalization_defaults_and_clamps():
     switches = normalize_phase_switches(None)
-    assert all(sw["enabled"] is False for sw in switches.values())
+    assert switches["waymore"]["enabled"] is True
+    assert switches["ffuf"]["enabled"] is True
+    assert switches["param_discovery"]["enabled"] is False
+    assert switches["screenshots"]["enabled"] is True
+    assert switches["dns_bruteforce"]["enabled"] is False
+    assert switches["active_scanners"]["enabled"] is False
 
     switches = normalize_phase_switches({
         "ffuf": {"enabled": 1, "time_cap_seconds": 0},

@@ -4,6 +4,8 @@ import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
 import { Pagination, usePagination } from "../Common/Pagination";
 import { FetchBodyButton } from "./FetchBodyButton";
 import { apiCall } from "../../services/api";
+import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
+import { RowMarkButtons } from "../Common/RowMarkButtons";
 
 export interface ContentPathRecord {
   value: string;
@@ -49,6 +51,7 @@ export const ContentDiscoveryTab: React.FC<ContentDiscoveryTabProps> = ({
   projectName = "project",
   latestScanTime,
 }) => {
+  const { getMark, setMark } = useRowMarks(projectId);
   const [search, setSearch] = useState("");
   const [selectedHost, setSelectedHost] = useState<string>("all");
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
@@ -347,10 +350,11 @@ export const ContentDiscoveryTab: React.FC<ContentDiscoveryTabProps> = ({
                    (r.redirect_location && r.redirect_location.toLowerCase() === search.trim().toLowerCase()))
                 );
 
+                const mark = getMark("content_paths", r.value);
                 return (
                   <tr
                     key={idx}
-                    className="border-b border-dark-border hover:bg-dark-hover/30 transition-colors font-mono"
+                    className={`border-b border-dark-border hover:bg-dark-hover/30 transition-colors font-mono ${rowMarkClass(mark)}`}
                   >
                     {/* URL: Copyable, plain text, no auto-open / auto-fetch */}
                     <td className="p-3.5 text-slate-200 break-all max-w-sm">
@@ -381,6 +385,10 @@ export const ContentDiscoveryTab: React.FC<ContentDiscoveryTabProps> = ({
                             New
                           </span>
                         )}
+                        <RowMarkButtons
+                          mark={mark}
+                          onChange={(next) => setMark("content_paths", r.value, next)}
+                        />
                       </div>
                     </td>
 

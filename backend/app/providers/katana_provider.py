@@ -74,6 +74,122 @@ def normalize_url(url_str: str) -> Optional[str]:
     except Exception:
         return None
 
+KATANA_EXCLUDED_EXTENSIONS = (
+    "png,jpg,jpeg,gif,svg,webp,ico,css,woff,woff2,ttf,eot,otf,"
+    "mp3,mp4,avi,mov,webm,zip,rar,7z"
+)
+
+KATANA_OPTION_LIMITS = {
+    "depth": (2, 1, 5),
+    "concurrency": (10, 1, 50),
+    "timeout": (10, 1, 60),
+    "max_duration_seconds": (0, 0, 7200),
+    "max_hosts": (50, 1, 1000),
+}
+
+KATANA_CRAWL_SCOPES = ("all", "representatives", "top_n")
+
+
+def normalize_katana_options(options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Clamps project-supplied Katana crawl options to safe ranges."""
+    raw = options or {}
+
+    def _int(name: str) -> int:
+        default, lo, hi = KATANA_OPTION_LIMITS[name]
+        try:
+            value = int(raw.get(name, default))
+        except (TypeError, ValueError):
+            return default
+        return max(lo, min(value, hi))
+
+    crawl_scope = str(raw.get("crawl_scope") or "all").strip().lower()
+    if crawl_scope not in KATANA_CRAWL_SCOPES:
+        crawl_scope = "all"
+
+    return {
+        "depth": _int("depth"),
+        "concurrency": _int("concurrency"),
+        "timeout": _int("timeout"),
+        "max_duration_seconds": _int("max_duration_seconds"),
+        "crawl_scope": crawl_scope,
+        "max_hosts": _int("max_hosts"),
+    }
+
+
+def select_katana_targets(
+    live_urls: List[str],
+    representative_domains: Optional[Any] = None,
+    options: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """Selects which live URLs Katana should crawl for a full scan.
+
+    ``all`` keeps every live host; ``representatives`` limits to clustering
+    representatives; ``top_n`` keeps the first N sorted live URLs.
+    """
+    targets = list(dict.fromkeys(u for u in (live_urls or []) if u))
+    opts = normalize_katana_options(options)
+    scope = opts["crawl_scope"]
+
+    if scope == "representatives" and representative_domains:
+        reps = {
+            str(domain).strip().lower()
+            for domain in representative_domains
+            if domain
+        }
+        selected: List[str] = []
+        for url in targets:
+            host = (urlparse(url).hostname or "").lower()
+            if not host:
+                continue
+            if host in reps or any(host.endswith("." + rep) for rep in reps):
+                selected.append(url)
+        if selected:
+            targets = selected
+
+    elif scope == "top_n":
+        targets = targets[: opts["max_hosts"]]
+
+    return targets
+
+
+def build_katana_flags(
+    input_path: str,
+    rate_limit: Optional[int],
+    options: Dict[str, Any],
+    custom_headers: Optional[Dict[str, str]] = None,
+    scope: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """Builds the Katana flag list for a single batch crawl."""
+    flags = [
+        "-list", input_path,    # One process for all live URLs
+        "-jc",                  # Enable JavaScript crawling
+        "-fx",                  # Enable automatic form extraction
+        "-j",                   # Output JSONL format
+        "-silent",
+        "-duc",                 # Disable update check
+        "-d", str(options["depth"]),
+        "-c", str(options["concurrency"]),
+        "-rl", str(rate_limit or 100),
+        "-timeout", str(options["timeout"]),
+        "-ef", KATANA_EXCLUDED_EXTENSIONS,
+    ]
+    if custom_headers:
+        for hk, hv in custom_headers.items():
+            if hk and hv:
+                flags.extend(["-H", f"{hk}: {hv}"])
+    if scope:
+        in_rules = [r for r in (scope.get("in_scope") or []) if r and r.strip()]
+        out_rules = [r for r in (scope.get("out_of_scope") or []) if r and r.strip()]
+        cs_regex = build_scope_regex(in_rules)
+        if cs_regex:
+            flags.extend(["-cs", cs_regex])
+        cos_regex = build_scope_regex(out_rules)
+        if cos_regex:
+            flags.extend(["-cos", cos_regex])
+        flags.extend(["-fs", "dn"])
+    return flags
+
+
 def classify_endpoint(url_str: str) -> str:
     try:
         parsed = urlparse(url_str)
@@ -124,9 +240,11 @@ class KatanaProvider(BaseProvider):
         rate_limit: Optional[int] = None,
         custom_headers: Optional[Dict[str, str]] = None,
         scope: Optional[Dict[str, Any]] = None,
+        options: Optional[Dict[str, Any]] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         # seed_domains here represents target URLs (e.g. http://host or https://host)
         targets = list(dict.fromkeys(t.strip() for t in seed_domains if t and t.strip()))
+        crawl_options = normalize_katana_options(options)
 
         yield {"type": "log", "message": "\n========== Katana =========="}
         yield {"type": "log", "message": "Launching Katana..."}
@@ -204,7 +322,41 @@ class KatanaProvider(BaseProvider):
             return
 
         executable = "wsl" if is_windows else tool_path
-        
+
+        # One Katana process handles every live URL via -list. This avoids the
+        # previous one-process-per-host sequential crawl and lets Katana share
+        # its concurrency/rate budget across targets.
+        target_list_path: Optional[str] = None
+        input_path = ""
+        try:
+            fd, target_list_path = tempfile.mkstemp(
+                prefix="reconforge_katana_", suffix=".txt"
+            )
+            with os.fdopen(fd, "w", encoding="utf-8") as list_file:
+                list_file.write("\n".join(targets) + "\n")
+            input_path = (
+                self._windows_path_to_wsl(target_list_path)
+                if is_windows else target_list_path
+            )
+        except Exception as list_exc:
+            err_msg = f"[-] Could not prepare Katana target list: {list_exc}"
+            logger.error(err_msg)
+            yield {"type": "log", "message": err_msg}
+            yield {"type": "stage_error", "stage": "katana", "tool": "katana", "message": str(list_exc)}
+            yield {
+                "type": "scan_summary",
+                "provider": self.name,
+                "status": "SKIPPED",
+                "reason": "target_list_error",
+                "urls_found": 0,
+            }
+            if target_list_path:
+                try:
+                    os.unlink(target_list_path)
+                except OSError:
+                    pass
+            return
+
         # Structure to collect results aggregated by target hostname
         # hostname -> {urls, js_files, endpoints, forms, third_party_urls, classified_endpoints}
         crawled_data: Dict[str, Dict[str, Any]] = defaultdict(
@@ -237,48 +389,37 @@ class KatanaProvider(BaseProvider):
 
         visited_urls = set()
 
-        for target in targets:
-            try:
-                # normalise session_host from target
-                parsed_target = urlparse(target)
-                session_host = parsed_target.hostname or parsed_target.path
-                if ":" in session_host:
-                    session_host = session_host.split(":", 1)[0]
-                session_host = session_host.lower().strip()
+        crawl_started = time.time()
+        timed_out = False
+        max_duration = crawl_options["max_duration_seconds"]
+        batch_label = f"{len(targets)} target(s)"
+        last_status_check = time.time()
+        stored_urls_since_log = 0
+        k_progress_every = 25
 
-                yield {"type": "log", "message": f"\n[*] Starting Crawl Session: {target}"}
-                hosts_crawled += 1
+        # Single batch session: Katana reads every live URL from -list.
+        for _batch in (targets,):
+            try:
+                cap_note = f", cap {max_duration}s" if max_duration else ""
+                yield {
+                    "type": "log",
+                    "message": (
+                        f"\n[*] Starting Crawl Session: {batch_label} "
+                        f"(depth {crawl_options['depth']}, "
+                        f"concurrency {crawl_options['concurrency']}, "
+                        f"rate {rate_limit or 100}{cap_note})"
+                    ),
+                }
+                hosts_crawled += len(targets)
 
                 args = ["-e", tool_path] if is_windows else []
-                rl_val = str(rate_limit) if rate_limit else "100"
-                katana_flags = [
-                    "-u", target,
-                    "-jc",            # Enable JavaScript crawling
-                    "-fx",            # Enable automatic form extraction
-                    "-j",             # Output JSONL format
-                    "-silent",        # Silent mode
-                    "-duc",           # Disable update check
-                    "-d", "2",        # Max depth of 2
-                    "-c", "10",       # Concurrency
-                    "-rl", rl_val,    # Rate limit
-                    "-timeout", "10", # Timeout per request
-                    "-ef", "png,jpg,jpeg,gif,svg,webp,ico,css,woff,woff2,ttf,eot,otf,mp3,mp4,avi,mov,webm,zip,rar,7z", # Exclude static asset extensions
-                ]
-                if custom_headers:
-                    for hk, hv in custom_headers.items():
-                        if hk and hv:
-                            katana_flags.extend(["-H", f"{hk}: {hv}"])
-
-                if scope:
-                    in_rules = [r for r in (scope.get("in_scope") or []) if r and r.strip()]
-                    out_rules = [r for r in (scope.get("out_of_scope") or []) if r and r.strip()]
-                    cs_regex = build_scope_regex(in_rules)
-                    if cs_regex:
-                        katana_flags.extend(["-cs", cs_regex])
-                    cos_regex = build_scope_regex(out_rules)
-                    if cos_regex:
-                        katana_flags.extend(["-cos", cos_regex])
-                    katana_flags.extend(["-fs", "dn"])
+                katana_flags = build_katana_flags(
+                    input_path,
+                    rate_limit,
+                    crawl_options,
+                    custom_headers=custom_headers,
+                    scope=scope,
+                )
 
                 cmd = [executable, *args, *katana_flags]
 
@@ -304,7 +445,28 @@ class KatanaProvider(BaseProvider):
                     assert process.stdout is not None
 
                     for raw_line in process.stdout:
-                        await check_job_status()
+                        now = time.time()
+                        if max_duration and (now - crawl_started) > max_duration:
+                            timed_out = True
+                            cap_msg = (
+                                f"[!] Katana time cap reached ({max_duration}s); "
+                                "terminating the crawl and keeping partial results."
+                            )
+                            logger.warning(cap_msg)
+                            yield {"type": "log", "message": cap_msg}
+                            yield {
+                                "type": "stage_timeout",
+                                "stage": "Crawling (katana)",
+                                "tool": "katana",
+                                "reason": f"time_cap: {max_duration}s",
+                            }
+                            break
+                        # Checking the job on every stdout line used to do one DB
+                        # read per crawled URL and throttled the crawl. The runner
+                        # cancels us on stop, so once per second is plenty.
+                        if now - last_status_check >= 1.0:
+                            await check_job_status()
+                            last_status_check = now
                         line = (raw_line or "").strip()
                         if not line:
                             continue
@@ -358,6 +520,11 @@ class KatanaProvider(BaseProvider):
                                     is_first_party = True
                                     matched_host = th
                                     break
+
+                        # Attribute third-party findings to the page that
+                        # referenced them (per-record, since one batch session
+                        # now covers every target host).
+                        session_host = matched_host or host
 
                         if is_first_party:
                             # 4. Ignore Static Resources
@@ -587,9 +754,21 @@ class KatanaProvider(BaseProvider):
                                     total_third_party_ignored += 1
                                     crawled_data[session_host]["third_party_urls"].add(norm_action)
 
-                        # Yield real-time streaming progress to websocket console
-                        progress_msg = f"[+] Discovered URL on {matched_host}: {norm_url}"
-                        yield {"type": "log", "message": progress_msg}
+                        # Batch progress logs: one log per URL meant one Mongo
+                        # write + WS broadcast per discovered URL. Log every N
+                        # instead; the final per-host asset carries the full set.
+                        stored_urls_since_log += 1
+                        if stored_urls_since_log >= k_progress_every:
+                            stored_urls_since_log = 0
+                            stored_total = sum(len(d["urls"]) for d in crawled_data.values())
+                            yield {
+                                "type": "log",
+                                "message": (
+                                    f"[+] Discovered URL on {matched_host}: {norm_url} "
+                                    f"(Katana progress: {stored_total} URL(s) across "
+                                    f"{len(crawled_data)} host(s))"
+                                ),
+                            }
 
                         await asyncio.sleep(0)
                 finally:
@@ -610,17 +789,23 @@ class KatanaProvider(BaseProvider):
                     yield {"type": "log", "message": f"[katana stderr] {stderr_out.strip()}"}
 
                 exit_code = process.wait()
-                if exit_code != 0:
+                if exit_code != 0 and not timed_out:
                     if exit_code == 127 or "not found" in stderr_out.lower():
                         from app.core.tools import invalidate_tool_cache
                         invalidate_tool_cache("katana")
-                    msg = f"[-] Katana exited with code: {exit_code} for target {target}"
+                    msg = f"[-] Katana exited with code: {exit_code} during batch crawl ({batch_label})"
                     logger.error(msg)
                     yield {"type": "log", "message": msg}
 
             except Exception as target_exc:
-                logger.warning(f"[-] Crawl session failed for {target}: {target_exc}")
-                yield {"type": "log", "message": f"[-] Crawl session failed for {target}: {str(target_exc)}"}
+                logger.warning(f"[-] Crawl session failed ({batch_label}): {target_exc}")
+                yield {"type": "log", "message": f"[-] Crawl session failed ({batch_label}): {str(target_exc)}"}
+
+        if target_list_path:
+            try:
+                os.unlink(target_list_path)
+            except OSError:
+                pass
 
         # Yield asset enrichment events
         for host, data in crawled_data.items():

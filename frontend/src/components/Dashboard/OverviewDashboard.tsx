@@ -11,6 +11,8 @@ import { apiCall } from "../../services/api";
 import { HighlightText, ExactMatchBadge, getExactMatchFields } from "../Common/HighlightText";
 import { PhaseTree } from "../Pipeline/PhaseTree";
 import { derivePhaseTree, phaseLabel, resumePhaseFromCheckpoint } from "../../constants/pipelinePhases";
+import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
+import { RowMarkButtons } from "../Common/RowMarkButtons";
 
 interface DashboardStats {
   total_assets: number;
@@ -164,6 +166,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   phaseStates = {},
   resumePhase = null,
 }) => {
+  const { getMark, setMark } = useRowMarks(activeProject.id);
   const [selectedProvider, setSelectedProvider] = useState("Unified Discovery");
   const [providers, setProviders] = useState<string[]>(FALLBACK_PROVIDERS);
   const [generatingReport, setGeneratingReport] = useState(false);
@@ -1114,8 +1117,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                 const mainReason = asset.risk?.reasons?.[0] || "No critical findings detected";
                 const exactFields = getExactMatchFields(asset, dashboardSearch);
 
+                const mark = getMark("dashboard_risk", asset.id);
                 return (
-                  <div key={asset.id} className="flex items-center justify-between p-2.5 bg-dark-bg border border-dark-border rounded-lg hover:bg-dark-hover/10 transition-all">
+                  <div key={asset.id} className={`flex items-center justify-between p-2.5 bg-dark-bg border border-dark-border rounded-lg hover:bg-dark-hover/10 transition-all ${rowMarkClass(mark)}`}>
                     <div className="flex flex-col min-w-0 pr-2">
                       <div className="flex items-center gap-1.5 truncate">
                         <a
@@ -1141,6 +1145,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                       <span className={`text-xs font-mono font-bold px-2 py-0.5 rounded border ${badgeColor}`}>
                         {score}
                       </span>
+                      <RowMarkButtons
+                        mark={mark}
+                        onChange={(next) => setMark("dashboard_risk", asset.id, next)}
+                      />
                     </div>
                   </div>
                 );
@@ -1173,8 +1181,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                 const mainReason = (asset as any).hunt_reasons?.[0] || "Live attack surface";
                 const exactFields = getExactMatchFields(asset, dashboardSearch);
 
+                const mark = getMark("dashboard_hunt", asset.id);
                 return (
-                  <div key={asset.id} className="flex items-center justify-between p-2.5 bg-dark-bg border border-dark-border rounded-lg hover:bg-dark-hover/10 transition-all">
+                  <div key={asset.id} className={`flex items-center justify-between p-2.5 bg-dark-bg border border-dark-border rounded-lg hover:bg-dark-hover/10 transition-all ${rowMarkClass(mark)}`}>
                     <div className="flex flex-col min-w-0 pr-2">
                       <div className="flex items-center gap-1.5 truncate">
                         <a
@@ -1195,6 +1204,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                       <span className={`text-xs font-mono px-2 py-0.5 rounded border ${badgeColor}`}>
                         🎯 {hp}
                       </span>
+                      <RowMarkButtons
+                        mark={mark}
+                        onChange={(next) => setMark("dashboard_hunt", asset.id, next)}
+                      />
                     </div>
                   </div>
                 );

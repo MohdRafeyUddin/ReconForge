@@ -330,10 +330,17 @@ class JsAnalysisProvider(BaseProvider):
             yield {"type": "scan_summary", "provider": "linkfinder", "status": "SKIPPED", "count": 0, "extracted_endpoints": 0}
             return
 
-        max_files = int(cfg.get("max_files_deep" if scan_mode == "deep" else "max_files_fast") or (100 if scan_mode == "deep" else 25))
+        # 0 (or negative) means no file-count cap: analyze every discovered JS file.
+        try:
+            configured_max = int(
+                cfg.get("max_files_deep" if scan_mode == "deep" else "max_files_fast") or 0
+            )
+        except (TypeError, ValueError):
+            configured_max = 0
+        max_files = configured_max if configured_max > 0 else None
         max_bytes = max(1, int(cfg.get("max_file_kb", 500) or 500)) * 1024
         timeout = float(cfg.get("timeout_seconds", 15) or 15)
-        if len(targets) > max_files:
+        if max_files is not None and len(targets) > max_files:
             yield {
                 "type": "log",
                 "message": (
@@ -342,6 +349,14 @@ class JsAnalysisProvider(BaseProvider):
                 ),
             }
             targets = targets[:max_files]
+        elif max_files is None:
+            yield {
+                "type": "log",
+                "message": (
+                    f"[*] JS Analysis: no file-count cap; analyzing all "
+                    f"{len(targets)} in-scope JS file(s)."
+                ),
+            }
 
         jsluice_path = self._strict_tool("jsluice")
         xn_path = self._strict_tool("xnlinkfinder")

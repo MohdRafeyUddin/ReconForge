@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { Camera, RefreshCw, X, AlertCircle } from "lucide-react";
+import { Camera, RefreshCw, X, AlertCircle, Search } from "lucide-react";
 import { apiCall, API_BASE_URL } from "../../services/api";
 import { Pagination, usePagination } from "../Common/Pagination";
+import { HighlightText } from "../Common/HighlightText";
 import { classifyCloudHost } from "../../utils/cloud";
+import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
+import { RowMarkButtons } from "../Common/RowMarkButtons";
 
 interface ScreenshotItem {
   job_id: string;
@@ -54,6 +57,8 @@ export const ScreenshotsTab: React.FC<ScreenshotsTabProps> = ({
   const [fullImage, setFullImage] = useState<ScreenshotItem | null>(null);
   const [imageError, setImageError] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [search, setSearch] = useState("");
+  const { getMark, setMark } = useRowMarks(projectId);
 
   useEffect(() => {
     if (!projectId) {
@@ -107,6 +112,15 @@ export const ScreenshotsTab: React.FC<ScreenshotsTabProps> = ({
     });
   }, [items]);
 
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return orderedItems;
+    return orderedItems.filter((item) =>
+      [item.host, item.url, item.title, item.filename, item.job_id]
+        .some((value) => String(value || "").toLowerCase().includes(q))
+    );
+  }, [orderedItems, search]);
+
   const {
     page,
     setPage,
@@ -114,30 +128,16 @@ export const ScreenshotsTab: React.FC<ScreenshotsTabProps> = ({
     setPageSize,
     pageItems,
     total,
-  } = usePagination(orderedItems, 20, selectedJob);
-
-  const cloudPageItems = useMemo(
-    () => pageItems.filter((item) => Boolean(classifyCloudHost(item.host))),
-    [pageItems]
-  );
-
-  const byHost = useMemo(() => {
-    const grouped: Record<string, ScreenshotItem[]> = {};
-    for (const item of pageItems) {
-      if (classifyCloudHost(item.host)) continue;
-      const host = item.host || "unknown";
-      if (!grouped[host]) grouped[host] = [];
-      grouped[host].push(item);
-    }
-    return Object.entries(grouped).sort(([a], [b]) => a.localeCompare(b));
-  }, [pageItems]);
+  } = usePagination(filteredItems, 20, `${selectedJob}|${search}`);
 
   const renderScreenshotCard = (item: ScreenshotItem) => {
     const cloudInfo = classifyCloudHost(item.host);
+    const markId = `${item.job_id}:${item.filename}`;
+    const mark = getMark("screenshots", markId);
     return (
       <div
         key={`${item.job_id}-${item.filename}`}
-        className="bg-dark-bg border border-dark-border rounded-lg overflow-hidden"
+        className={`w-64 shrink-0 snap-start bg-dark-bg border border-dark-border rounded-lg overflow-hidden ${rowMarkClass(mark)}`}
       >
         <button
           onClick={() => {
@@ -168,21 +168,32 @@ export const ScreenshotsTab: React.FC<ScreenshotsTabProps> = ({
               className="block text-[9px] text-cyber-accent hover:underline break-all"
               title="Open captured page"
             >
-              {item.url} ↗
+              <HighlightText text={item.url} highlight={search} /> ↗
             </a>
           ) : (
             <span className="text-[9px] text-slate-500">No captured URL</span>
+          )}
+          {item.title && (
+            <div className="text-[9px] text-slate-400 truncate" title={item.title}>
+              <HighlightText text={item.title} highlight={search} />
+            </div>
           )}
           <div className="flex items-center justify-between gap-2 text-[9px] text-slate-500">
             <span>
               {item.size ? `${Math.round(item.size / 1024)} KB` : ""}
               {item.first_seen ? ` • ${new Date(item.first_seen).toLocaleString()}` : ""}
             </span>
-            {item.changed && (
-              <span className="shrink-0 px-1 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[8px] font-bold uppercase">
-                Changed
-              </span>
-            )}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {item.changed && (
+                <span className="px-1 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[8px] font-bold uppercase">
+                  Changed
+                </span>
+              )}
+              <RowMarkButtons
+                mark={mark}
+                onChange={(next) => setMark("screenshots", markId, next)}
+              />
+            </div>
           </div>
         </div>
       </div>
@@ -200,10 +211,29 @@ export const ScreenshotsTab: React.FC<ScreenshotsTabProps> = ({
             Screenshots
           </span>
           <span className="text-[10px] font-mono text-slate-500">
-            {items.length} image(s)
+            {search.trim() ? `${filteredItems.length} / ${items.length} image(s)` : `${items.length} image(s)`}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-full sm:w-64">
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search URL, host, title..."
+              className="w-full bg-dark-input border border-dark-border rounded pl-8 pr-8 py-1.5 text-xs font-mono text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyber-accent"
+            />
+            {search && (
+              <button
+                onClick={() => setSearch("")}
+                className="absolute right-1.5 top-1.5 p-0.5 text-slate-500 hover:text-slate-200 cursor-pointer"
+                title="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
           <span className="text-[10px] font-mono text-slate-400 uppercase">Run:</span>
           <select
             value={selectedJob}
@@ -244,38 +274,27 @@ export const ScreenshotsTab: React.FC<ScreenshotsTabProps> = ({
           No screenshots for this run. Only live HTTP hosts are captured — DNS-resolved
           hosts that do not answer over HTTP have no screenshot.
         </div>
+      ) : filteredItems.length === 0 ? (
+        <div className="p-10 text-center text-xs font-mono text-slate-500">
+          No screenshots match "{search.trim()}".
+        </div>
       ) : (
-        <div className="p-4 space-y-5">
-          {cloudPageItems.length > 0 && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between border-b border-cyber-accent/30 pb-1.5">
-                <span className="text-xs font-mono font-bold uppercase tracking-wider text-cyber-accent">
-                  Cloud Services
-                </span>
-                <span className="text-[10px] font-mono text-slate-500">
-                  {cloudPageItems.length} cloud shot(s)
-                </span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-                {cloudPageItems.map(renderScreenshotCard)}
-              </div>
-            </div>
-          )}
-          {byHost.map(([host, hostItems]) => (
-            <div key={host} className="space-y-2">
-              <div className="flex items-center justify-between border-b border-dark-border pb-1.5">
-                <span className="text-xs font-mono font-bold text-slate-200 select-all">{host}</span>
-                <span className="text-[10px] font-mono text-slate-500">{hostItems.length} shot(s)</span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-                {hostItems.map(renderScreenshotCard)}
-              </div>
-            </div>
-          ))}
+        <div className="p-4">
+          <div className="flex items-center justify-between border-b border-dark-border pb-1.5 mb-3">
+            <span className="text-xs font-mono font-bold uppercase tracking-wider text-slate-200">
+              Screenshots — {filteredItems.length} match(es), {pageItems.length} on this page
+            </span>
+            <span className="text-[10px] font-mono text-slate-500">
+              Cloud services first · wraps to the next line when the row is full
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            {pageItems.map(renderScreenshotCard)}
+          </div>
         </div>
       )}
 
-      {items.length > 0 && (
+      {filteredItems.length > 0 && (
         <Pagination
           page={page}
           pageSize={pageSize}
@@ -307,7 +326,7 @@ export const ScreenshotsTab: React.FC<ScreenshotsTabProps> = ({
                       className="text-xs font-mono text-cyber-accent hover:underline break-all"
                       title="Open captured page"
                     >
-                      {fullImage.url} ↗
+                      <HighlightText text={fullImage.url} highlight={search} /> ↗
                     </a>
                   ) : (
                     <span className="text-xs font-mono text-slate-300">Screenshot</span>

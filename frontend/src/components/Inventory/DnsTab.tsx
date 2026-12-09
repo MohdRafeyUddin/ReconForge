@@ -2,6 +2,8 @@ import React, { useState, useMemo } from "react";
 import { Search, Download } from "lucide-react";
 import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
 import { Pagination, usePagination } from "../Common/Pagination";
+import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
+import { RowMarkButtons } from "../Common/RowMarkButtons";
 
 export interface DnsRecord {
   subdomain: string;
@@ -16,6 +18,7 @@ export interface DnsRecord {
 interface DnsTabProps {
   records: DnsRecord[];
   projectName?: string;
+  projectId?: string;
 }
 
 const escapeCSV = (val: any): string => {
@@ -31,7 +34,9 @@ type SortDir = "asc" | "desc";
 export const DnsTab: React.FC<DnsTabProps> = ({
   records,
   projectName = "project",
+  projectId,
 }) => {
+  const { getMark, setMark } = useRowMarks(projectId);
   const [search, setSearch] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("subdomain");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
@@ -216,13 +221,14 @@ export const DnsTab: React.FC<DnsTabProps> = ({
                   <SortIcon col={col.key} />
                 </th>
               ))}
+              <th className="p-4 w-20">Mark</th>
             </tr>
           </thead>
           <tbody>
             {sorted.length === 0 ? (
               <tr>
                 <td
-                  colSpan={6}
+                  colSpan={7}
                   className="p-8 text-center text-slate-500 uppercase tracking-widest font-mono"
                 >
                   {records.length === 0
@@ -243,10 +249,11 @@ export const DnsTab: React.FC<DnsTabProps> = ({
                    r.cname.some((cn) => cn.toLowerCase() === search.trim().toLowerCase()))
                 );
 
+                const mark = getMark("dns", r.subdomain);
                 return (
                   <tr
                     key={`${r.subdomain}-${idx}`}
-                    className="border-b border-dark-border hover:bg-dark-hover/30 transition-colors"
+                    className={`border-b border-dark-border hover:bg-dark-hover/30 transition-colors ${rowMarkClass(mark)}`}
                   >
                     <td className="p-4 font-bold text-slate-200 font-mono">
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -315,6 +322,12 @@ export const DnsTab: React.FC<DnsTabProps> = ({
                       {r.resolved_at
                         ? new Date(r.resolved_at * 1000).toLocaleString()
                         : <span className="text-slate-600">—</span>}
+                    </td>
+                    <td className="p-4">
+                      <RowMarkButtons
+                        mark={mark}
+                        onChange={(next) => setMark("dns", r.subdomain, next)}
+                      />
                     </td>
                   </tr>
                 );

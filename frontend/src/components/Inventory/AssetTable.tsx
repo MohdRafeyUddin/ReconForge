@@ -19,6 +19,8 @@ import { NucleiTab } from "./NucleiTab";
 import { apiCall, API_BASE_URL } from "../../services/api";
 import { HighlightText, ExactMatchBadge, getExactMatchFields } from "../Common/HighlightText";
 import { Pagination, usePagination } from "../Common/Pagination";
+import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
+import { RowMarkButtons } from "../Common/RowMarkButtons";
 
 const getRootDomain = (domain: string): string => {
   if (!domain || typeof domain !== "string") return "";
@@ -103,6 +105,7 @@ export const AssetTable: React.FC<AssetTableProps> = ({
   initialSeverityFilter = null,
   onRefresh,
 }) => {
+  const { getMark, setMark } = useRowMarks(projectId);
   const [activeInventoryTab, setActiveInventoryTab] = useState<InventoryTab>(initialTab || "assets");
   const [search, setSearch] = useState("");
   const [historicalSearch, setHistoricalSearch] = useState("");
@@ -156,9 +159,10 @@ export const AssetTable: React.FC<AssetTableProps> = ({
     content: string | null;
     loading: boolean;
     error: string | null;
+    targetLine?: number;
   } | null>(null);
 
-  const handleOpenResponseBody = async (asset: Asset) => {
+  const handleOpenResponseBody = async (asset: Asset, targetLine?: number) => {
     const pId = projectId || asset.project_id || (asset as any).projectId;
     if (!pId) {
       setResponseBodyModal({
@@ -166,6 +170,7 @@ export const AssetTable: React.FC<AssetTableProps> = ({
         content: null,
         loading: false,
         error: "Missing project ID to retrieve response body.",
+        targetLine,
       });
       return;
     }
@@ -174,6 +179,7 @@ export const AssetTable: React.FC<AssetTableProps> = ({
       content: null,
       loading: true,
       error: null,
+      targetLine,
     });
     try {
       const data = await apiCall(`/assets/project/${pId}/asset/${asset.id}/response-body`);
@@ -182,6 +188,7 @@ export const AssetTable: React.FC<AssetTableProps> = ({
         content: data.content ?? "(Empty response body)",
         loading: false,
         error: null,
+        targetLine,
       });
     } catch (err: any) {
       setResponseBodyModal({
@@ -189,6 +196,7 @@ export const AssetTable: React.FC<AssetTableProps> = ({
         content: null,
         loading: false,
         error: err.message || "Failed to load response body",
+        targetLine,
       });
     }
   };
@@ -594,19 +602,32 @@ export const AssetTable: React.FC<AssetTableProps> = ({
 
   // Phase 8 — masked secrets, cloud bucket candidates and info-level recon assets
   const secretRecords = React.useMemo(() => {
-    return assets.filter(a => ["secret_finding", "secret"].includes(a.type)).map((a) => ({
-      id: a.id,
-      host: a.metadata?.host || a.domain || "",
-      detector: a.metadata?.secret_type || a.metadata?.detector || "secret",
-      location: a.metadata?.location || `${a.metadata?.location_url || ""}:${a.metadata?.line || 0}`,
-      prefix: a.metadata?.masked_preview || a.metadata?.prefix || "",
-      verified: false,
-      severity: a.metadata?.severity || "medium",
-      scanner: a.metadata?.scanner || a.discovered_by || "secrets",
-      url: a.metadata?.location_url || a.metadata?.url || "",
-      first_seen: a.first_seen || a.created_at,
-      last_seen: a.last_seen || a.updated_at,
-    }));
+    return assets.filter(a => ["secret_finding", "secret"].includes(a.type)).map((a) => {
+      const host = a.metadata?.host || a.domain || "";
+      const url = a.metadata?.location_url || a.metadata?.url || "";
+      const line = Number(a.metadata?.line) || 0;
+      const hasBody = (x: Asset) => Boolean(x.metadata?.response_body_path || x.response_body_path);
+      // Prefer the body asset whose URL matches the finding, then any body
+      // stored for the same host (hosts retain their HTTPX response body).
+      const sourceAsset = assets.find((x) =>
+        hasBody(x) && ((x.metadata?.url && x.metadata.url === url) || x.domain === host)
+      ) || assets.find((x) => hasBody(x) && x.domain === host);
+      return {
+        id: a.id,
+        host,
+        detector: a.metadata?.secret_type || a.metadata?.detector || "secret",
+        location: a.metadata?.location || `${url}:${line}`,
+        prefix: a.metadata?.masked_preview || a.metadata?.prefix || "",
+        verified: false,
+        severity: a.metadata?.severity || "medium",
+        scanner: a.metadata?.scanner || a.discovered_by || "secrets",
+        url,
+        line,
+        sourceAsset,
+        first_seen: a.first_seen || a.created_at,
+        last_seen: a.last_seen || a.updated_at,
+      };
+    });
   }, [assets]);
 
   const reconInfoRecords = React.useMemo(() => {
@@ -698,12 +719,12 @@ export const AssetTable: React.FC<AssetTableProps> = ({
 
       {/* DNS Tab */}
       {activeInventoryTab === "dns" && (
-        <DnsTab records={dnsRecords} projectName={projectName} />
+        <DnsTab records={dnsRecords} projectName={projectName} projectId={projectId} />
       )}
 
       {/* Takeovers Tab */}
       {activeInventoryTab === "takeovers" && (
-        <TakeoverTab records={takeoverRecords} projectName={projectName} />
+        <TakeoverTab records={takeoverRecords} projectName={projectName} projectId={projectId} />
       )}
 
       {/* Content Discovery Tab */}
@@ -744,6 +765,7 @@ export const AssetTable: React.FC<AssetTableProps> = ({
         <NucleiTab
           findings={nucleiFindings}
           projectName={projectName}
+          projectId={projectId}
           initialSeverityFilter={initialSeverityFilter}
         />
       )}
@@ -768,8 +790,11 @@ export const AssetTable: React.FC<AssetTableProps> = ({
               <tbody>
                 {reconInfoRecords.length === 0 ? (
                   <tr><td colSpan={4} className="p-6 text-center text-slate-500 uppercase tracking-widest font-mono text-[10px]">No info-level matches yet.</td></tr>
-                ) : reconPager.pageItems.map((rec, idx) => (
-                  <tr key={`${rec.template_id}-${idx}`} className="border-b border-dark-border/50 hover:bg-dark-hover/30 font-mono text-[11px]">
+                ) : reconPager.pageItems.map((rec, idx) => {
+                  const markId = `${rec.template_id} ${rec.matched_url}`;
+                  const mark = getMark("recon_info", markId);
+                  return (
+                  <tr key={`${rec.template_id}-${idx}`} className={`border-b border-dark-border/50 hover:bg-dark-hover/30 font-mono text-[11px] ${rowMarkClass(mark)}`}>
                     <td className="p-3 text-slate-300">{rec.template_name || rec.template_id}</td>
                     <td className="p-3 break-all">
                       {rec.matched_url ? (
@@ -777,9 +802,18 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                       ) : "-"}
                     </td>
                     <td className="p-3 text-slate-300">{rec.host || "-"}</td>
-                    <td className="p-3 text-slate-500">{(rec.tags || []).join(", ") || "-"}</td>
+                    <td className="p-3 text-slate-500">
+                      <div className="flex items-center justify-between gap-2">
+                        <span>{(rec.tags || []).join(", ") || "-"}</span>
+                        <RowMarkButtons
+                          mark={mark}
+                          onChange={(next) => setMark("recon_info", markId, next)}
+                        />
+                      </div>
+                    </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -813,12 +847,13 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                   <th className="p-3">Location</th>
                   <th className="p-3">Verified</th>
                   <th className="p-3">Scanner</th>
+                  <th className="p-3">Source</th>
                 </tr>
               </thead>
               <tbody>
                 {secretRecords.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="p-6 text-center text-slate-500 font-mono text-[10px]">
+                    <td colSpan={7} className="p-6 text-center text-slate-500 font-mono text-[10px]">
                       <div className="uppercase tracking-widest">No secret candidates found</div>
                       <div className="mt-2 normal-case text-slate-600 max-w-2xl mx-auto leading-relaxed">
                         Secrets are detected only in stored HTTP response bodies and JS files
@@ -828,8 +863,10 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                       </div>
                     </td>
                   </tr>
-                ) : secretPager.pageItems.map((rec) => (
-                  <tr key={rec.id} className="border-b border-dark-border/50 hover:bg-dark-hover/30 font-mono text-[11px]">
+                ) : secretPager.pageItems.map((rec) => {
+                  const mark = getMark("secrets", rec.id);
+                  return (
+                  <tr key={rec.id} className={`border-b border-dark-border/50 hover:bg-dark-hover/30 font-mono text-[11px] ${rowMarkClass(mark)}`}>
                     <td className="p-3 text-slate-200 font-bold">{rec.detector}</td>
                     <td className="p-3 text-cyber-warning select-none">{rec.prefix || "****"}</td>
                     <td className="p-3 text-slate-300 break-all">{rec.host || "-"}</td>
@@ -840,8 +877,38 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                       </span>
                     </td>
                     <td className="p-3 text-slate-400">{rec.scanner}</td>
+                    <td className="p-3">
+                      {rec.sourceAsset ? (
+                        <button
+                          onClick={() => handleOpenResponseBody(rec.sourceAsset as Asset, rec.line)}
+                          className="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 text-[10px] font-mono whitespace-nowrap cursor-pointer"
+                          title="Open the stored response body at the reported line"
+                        >
+                          View line {rec.line || "?"}
+                        </button>
+                      ) : rec.url ? (
+                        <a
+                          href={rec.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-cyan-300 hover:underline text-[10px] font-mono"
+                          title="No stored body found; open the reported URL"
+                        >
+                          Open URL
+                        </a>
+                      ) : (
+                        <span className="text-slate-600">-</span>
+                      )}
+                      <div className="mt-1">
+                        <RowMarkButtons
+                          mark={mark}
+                          onChange={(next) => setMark("secrets", rec.id, next)}
+                        />
+                      </div>
+                    </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -908,8 +975,9 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                        urlObj.sources.some((s: string) => s.toLowerCase() === historicalSearch.trim().toLowerCase()))
                     );
 
+                    const mark = getMark("historical_urls", urlObj.url);
                     return (
-                      <tr key={idx} className="border-b border-dark-border/50 hover:bg-dark-hover/30 transition-colors font-mono text-[11px]">
+                      <tr key={idx} className={`border-b border-dark-border/50 hover:bg-dark-hover/30 transition-colors font-mono text-[11px] ${rowMarkClass(mark)}`}>
                         <td className="p-3 break-all select-all text-slate-300">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <a href={urlObj.url} target="_blank" rel="noopener noreferrer" className="text-cyber-accent hover:underline">
@@ -940,12 +1008,16 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                           )}
                         </td>
                         <td className="p-3">
-                          <div className="flex flex-wrap gap-1">
+                          <div className="flex flex-wrap items-center gap-1">
                             {urlObj.sources.map((src: string) => (
                               <span key={src} className="px-1.5 py-0.5 bg-blue-500/15 border border-blue-500/35 text-blue-400 rounded text-[9px] uppercase font-semibold">
                                 <HighlightText text={src} highlight={historicalSearch} />
                               </span>
                             ))}
+                            <RowMarkButtons
+                              mark={mark}
+                              onChange={(next) => setMark("historical_urls", urlObj.url, next)}
+                            />
                           </div>
                         </td>
                       </tr>
@@ -1012,8 +1084,9 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                        (jsObj.source && jsObj.source.toLowerCase() === jsSearch.trim().toLowerCase()))
                     );
 
+                    const mark = getMark("js_files", jsObj.url);
                     return (
-                      <tr key={idx} className="border-b border-dark-border/50 hover:bg-dark-hover/30 transition-colors font-mono text-[11px]">
+                      <tr key={idx} className={`border-b border-dark-border/50 hover:bg-dark-hover/30 transition-colors font-mono text-[11px] ${rowMarkClass(mark)}`}>
                         <td className="p-3 break-all select-all text-slate-300">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <a href={jsObj.url} target="_blank" rel="noopener noreferrer" className="text-cyber-accent hover:underline">
@@ -1026,9 +1099,15 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                           <HighlightText text={jsObj.host} highlight={jsSearch} />
                         </td>
                         <td className="p-3">
-                          <span className="px-1.5 py-0.5 bg-blue-500/15 border border-blue-500/35 text-blue-400 rounded text-[9px] uppercase font-semibold">
-                            <HighlightText text={jsObj.source} highlight={jsSearch} />
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="px-1.5 py-0.5 bg-blue-500/15 border border-blue-500/35 text-blue-400 rounded text-[9px] uppercase font-semibold">
+                              <HighlightText text={jsObj.source} highlight={jsSearch} />
+                            </span>
+                            <RowMarkButtons
+                              mark={mark}
+                              onChange={(next) => setMark("js_files", jsObj.url, next)}
+                            />
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1180,10 +1259,11 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                   (asset as any).resolved_ip ||
                   "—";
                 const exactFields = getExactMatchFields(asset, search);
+                const mark = getMark("assets", asset.id);
 
                 return (
                   <React.Fragment key={asset.id}>
-                    <tr className="border-b border-dark-border hover:bg-dark-hover/30 transition-colors duration-150">
+                    <tr className={`border-b border-dark-border hover:bg-dark-hover/30 transition-colors duration-150 ${rowMarkClass(mark)}`}>
                       <td className="p-4">
                         <button
                           onClick={() => toggleExpand(asset.id)}
@@ -1335,7 +1415,13 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                         })()}
                       </td>
                       <td className="p-4 font-mono text-slate-300">
-                        <HighlightText text={ip} highlight={search} />
+                        <div className="flex items-center justify-between gap-2">
+                          <HighlightText text={ip} highlight={search} />
+                          <RowMarkButtons
+                            mark={mark}
+                            onChange={(next) => setMark("assets", asset.id, next)}
+                          />
+                        </div>
                       </td>
                     </tr>
 
@@ -2023,9 +2109,45 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                 </div>
               )}
               {responseBodyModal.content !== null && !responseBodyModal.loading && (
-                <pre className="text-slate-200 select-all whitespace-pre-wrap break-all leading-relaxed max-h-[60vh] overflow-y-auto">
-                  {responseBodyModal.content}
-                </pre>
+                responseBodyModal.targetLine ? (() => {
+                  const content = responseBodyModal.content || "";
+                  const lines = content.split("\n");
+                  const reported = responseBodyModal.targetLine || 1;
+                  const target = Math.min(Math.max(reported - 1, 0), Math.max(lines.length - 1, 0));
+                  const start = Math.max(0, target - 5);
+                  const end = Math.min(lines.length, target + 6);
+                  return (
+                    <div className="space-y-2">
+                      <div className="text-[10px] text-amber-300/90 font-mono">
+                        Reported line {reported} of {lines.length} — showing lines {start + 1}–{end}.
+                        Raw stored source; the finding record itself stays masked.
+                        {reported > lines.length && " (Reported line is past the end of this body; the scanner may have used another stored file for this host.)"}
+                      </div>
+                      <div className="border border-dark-border rounded overflow-hidden">
+                        {lines.slice(start, end).map((lineText, idx) => {
+                          const lineNo = start + idx + 1;
+                          const isTarget = lineNo === target + 1;
+                          return (
+                            <div key={lineNo} className={`flex ${isTarget ? "bg-amber-500/15" : ""}`}>
+                              <span className="w-14 shrink-0 text-right pr-2 text-slate-600 select-none">{lineNo}</span>
+                              <span className="whitespace-pre-wrap break-all text-slate-200 select-all">{lineText || " "}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <details className="pt-1">
+                        <summary className="cursor-pointer text-[10px] text-slate-400 font-mono">Show full body</summary>
+                        <pre className="mt-2 text-slate-300 select-all whitespace-pre-wrap break-all leading-relaxed max-h-[50vh] overflow-y-auto">
+                          {content}
+                        </pre>
+                      </details>
+                    </div>
+                  );
+                })() : (
+                  <pre className="text-slate-200 select-all whitespace-pre-wrap break-all leading-relaxed max-h-[60vh] overflow-y-auto">
+                    {responseBodyModal.content}
+                  </pre>
+                )
               )}
             </div>
 

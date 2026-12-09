@@ -73,7 +73,7 @@ from app.providers.chaos_provider import ChaosProvider
 from app.providers.dnsx_provider import DnsxProvider
 from app.providers.subzy_provider import SubzyProvider
 from app.providers.httpx_provider import HttpxProvider
-from app.providers.katana_provider import KatanaProvider
+from app.providers.katana_provider import KatanaProvider, select_katana_targets
 from app.providers.uro_provider import UroProvider
 from app.providers.gf_provider import GfProvider
 from app.providers.nuclei_provider import NucleiProvider
@@ -480,13 +480,14 @@ class UnifiedDiscoveryProvider(BaseProvider):
         project_config = project_config or {}
         phase_switches = normalize_phase_switches(project_config.get("phase_switches"))
         dns_bruteforce_enabled = phase_switch_enabled(phase_switches, "dns_bruteforce")
-        # Automatic content/param/port/screenshot phases: no per-run selection.
-        # Time caps and project rate limits still apply.
-        waymore_enabled = True
-        ffuf_enabled = True
-        param_discovery_enabled = True
+        # Content, historical, parameter and screenshot phases are switch-gated
+        # (defaults ON for attack-surface coverage). Time caps and rate limits
+        # still apply when enabled.
+        waymore_enabled = phase_switch_enabled(phase_switches, "waymore")
+        ffuf_enabled = phase_switch_enabled(phase_switches, "ffuf")
+        param_discovery_enabled = phase_switch_enabled(phase_switches, "param_discovery")
         active_scanners_enabled = phase_switch_enabled(phase_switches, "active_scanners")
-        screenshots_enabled = True
+        screenshots_enabled = phase_switch_enabled(phase_switches, "screenshots")
 
         def timing(phase: str, started: float) -> Dict[str, Any]:
             return {
@@ -1690,7 +1691,20 @@ class UnifiedDiscoveryProvider(BaseProvider):
                 ),
             }
         elif unique_live_urls:
-            # Katana
+            # Katana — target scope is configurable so wide scopes can deep-crawl
+            # only cluster representatives or the first N live URLs.
+            katana_opts_cfg = (project_config or {}).get("katana_options") or {}
+            katana_targets = select_katana_targets(
+                unique_live_urls, rep_domains, katana_opts_cfg
+            ) or list(unique_live_urls)
+            katana_scope = str(katana_opts_cfg.get("crawl_scope") or "all").lower()
+            yield {
+                "type": "log",
+                "message": (
+                    f"[*] Katana target scope: {katana_scope} — crawling "
+                    f"{len(katana_targets)} of {len(unique_live_urls)} live URL(s)."
+                ),
+            }
             if not is_available("katana"):
                 yield {"type": "log", "message": "[!] Tool 'katana' is not installed in WSL. Skipping web crawl."}
                 yield {"type": "stage_skipped", "stage": "Web Crawling (katana)", "tool": "katana", "reason": "tool_missing: katana"}
@@ -1698,11 +1712,12 @@ class UnifiedDiscoveryProvider(BaseProvider):
             else:
                 tasks.append(asyncio.create_task(run_worker(
                     KatanaProvider(),
-                    unique_live_urls,
+                    katana_targets,
                     "katana",
                     rate_limit=get_tool_rl("katana"),
                     custom_headers=custom_headers_cfg,
                     scope=scope_config,
+                    options=katana_opts_cfg,
                 )))
 
             # GAU
@@ -1711,7 +1726,12 @@ class UnifiedDiscoveryProvider(BaseProvider):
                 yield {"type": "stage_skipped", "stage": "Historical URLs (gau)", "tool": "gau", "reason": "tool_missing: gau"}
                 yield {"type": "scan_summary", "provider": "gau", "status": "SKIPPED", "count": 0}
             else:
-                tasks.append(asyncio.create_task(run_worker(GauProvider(), unique_live_hosts, "gau")))
+                tasks.append(asyncio.create_task(run_worker(
+                    GauProvider(),
+                    unique_live_hosts,
+                    "gau",
+                    time_cap_seconds=600,
+                )))
 
             # Waymore (optional historical supplement to GAU, switch-gated)
             if not waymore_enabled:
@@ -1738,7 +1758,12 @@ class UnifiedDiscoveryProvider(BaseProvider):
                 yield {"type": "stage_skipped", "stage": "JS Discovery (subjs)", "tool": "subjs", "reason": "tool_missing: subjs"}
                 yield {"type": "scan_summary", "provider": "subjs", "status": "SKIPPED", "count": 0}
             else:
-                tasks.append(asyncio.create_task(run_worker(SubjsProvider(), unique_live_urls, "subjs")))
+                tasks.append(asyncio.create_task(run_worker(
+                    SubjsProvider(),
+                    unique_live_urls,
+                    "subjs",
+                    time_cap_seconds=300,
+                )))
         else:
             yield {"type": "log", "message": "[*] No live HTTPX targets; skipping concurrent crawlers."}
             for p in ("katana", "gau", "waymore", "subjs"):

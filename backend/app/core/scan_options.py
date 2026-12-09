@@ -1,9 +1,14 @@
 """Single full-scan model and per-phase switch helpers.
 
 Stage 1 removes the Fast/Deep scan selector. New runs always use the full
-pipeline; expensive phases are gated by per-project switches that default to
-OFF. Legacy ``scan_mode`` values stored on old jobs/schedules are still
-accepted and display unchanged, but they no longer select a pipeline tier.
+pipeline; expensive phases are gated by per-project switches. Content
+discovery, historical supplements and screenshots default ON to preserve
+attack-surface coverage; users can turn them OFF for speed. Parameter
+discovery (Arjun/x8) is **on-demand only** by default and runs only when the
+project switch is enabled or via a targeted run. DNS brute force and active
+scanners also remain OFF by default. Legacy ``scan_mode`` values stored on old
+jobs/schedules are still accepted and display unchanged, but they no longer
+select a pipeline tier.
 """
 
 from typing import Any, Dict, Optional
@@ -11,15 +16,14 @@ from typing import Any, Dict, Optional
 FULL_SCAN_MODE = "full"
 LEGACY_SCAN_MODES = ("fast", "deep")
 
-# Every switch defaults OFF. ``time_cap_seconds`` is the hard-kill budget for
-# that phase.
+# ``time_cap_seconds`` is the hard-kill budget for that phase.
 PHASE_SWITCH_DEFAULTS: Dict[str, Dict[str, Any]] = {
     "dns_bruteforce": {"enabled": False, "time_cap_seconds": 600},
-    "waymore": {"enabled": False, "time_cap_seconds": 240},
-    "ffuf": {"enabled": False, "time_cap_seconds": 600},
+    "waymore": {"enabled": True, "time_cap_seconds": 240},
+    "ffuf": {"enabled": True, "time_cap_seconds": 600},
     "param_discovery": {"enabled": False, "time_cap_seconds": 300},
     "active_scanners": {"enabled": False, "time_cap_seconds": 900},
-    "screenshots": {"enabled": False, "time_cap_seconds": 300},
+    "screenshots": {"enabled": True, "time_cap_seconds": 300},
 }
 
 

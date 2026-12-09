@@ -336,28 +336,41 @@ Customize environment variables in `.env`:
 
 The Fast/Deep selector has been removed. Every scan runs the same full
 pipeline; expensive phases are enabled per project from **Project Settings →
-Scan Phases**. Each switch is **OFF by default**, shows an estimated cost, and
-has a hard time cap (seconds). At the cap the phase's process tree is killed,
-partial output is kept, and a `stage_timeout` event is recorded.
+Scan Phases**. Content discovery, historical URL supplements and screenshots
+default **ON** to preserve attack-surface coverage. Parameter discovery
+(Arjun/x8) is **on-demand only** by default — enable its switch for automatic
+full-scan discovery, or trigger targeted Arjun runs from the API tab. DNS brute
+force and active scanners default **OFF**. Every switch shows an estimated cost
+and has a hard time cap (seconds). At the cap the phase's process tree is
+killed, partial output is kept, and a `stage_timeout` event is recorded. Toggle
+phases OFF to make scans faster.
 
 **Always-on phases**
 
 Passive discovery, DNS resolution, HTTPX probing, subdomain takeover checks,
 Katana, SubJS, JS analysis, URL merge/Uro, and GF classification.
 
-**Optional phases** (`phase_switches` on the project document)
+**Switch-gated phases** (`phase_switches` on the project document)
 
 | Switch | Default | Time cap default | Estimated cost |
 |---|---|---|---|
 | `dns_bruteforce` — brute force + permutations | OFF | 600s | High |
-| `waymore` — historical archive supplement | OFF | 240s | Medium |
-| `ffuf` — content discovery | OFF | 600s | High |
-| `param_discovery` — Arjun/x8 | OFF | 300s | Medium |
+| `waymore` — historical archive supplement | ON | 240s | Medium |
+| `ffuf` — content discovery | ON | 600s | High |
+| `param_discovery` — Arjun/x8 (on-demand by default) | OFF | 300s | Medium |
 | `active_scanners` — Nuclei/Dalfox/OpenRedirex | OFF | 900s | Very high |
-| `screenshots` — GoWitness | OFF | 300s | Medium |
+| `screenshots` — GoWitness | ON | 300s | Medium |
 
 Active scanners remain governed by `scan_profile`; the default `recon` profile
 still skips Nuclei, Dalfox, and OpenRedirex. Time caps are clamped to 1–7200s.
+
+**Katana crawl performance**
+
+Katana crawls all live HTTP(S) URLs in a single batch process. Per-project
+`katana_options` control `depth` (default 2), `concurrency` (default 10),
+per-request `timeout` (default 10s), and `max_duration_seconds` (0 = unlimited;
+when reached, the crawl is terminated and partial results are kept). The
+Katana request rate is configured under Rate Limits.
 
 Legacy `scan_mode` values on old jobs and schedules are still accepted and
 displayed, but new runs are stored as `scan_mode: "full"`. The scheduler ignores
