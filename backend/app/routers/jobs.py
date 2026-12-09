@@ -2260,6 +2260,35 @@ async def run_targeted_job(
         if cloud_targets:
             targets = list(dict.fromkeys([*targets, *cloud_targets]))
 
+        # Skip URLs that already have a stored screenshot; repeat clicks should
+        # move on to the remaining uncaptured URLs instead of recapturing.
+        def _shot_key(value: Any) -> str:
+            key = str(value or "").strip().lower().rstrip("/")
+            for prefix in ("https://", "http://"):
+                if key.startswith(prefix):
+                    return key[len(prefix):]
+            return key
+
+        existing_shot_keys: set = set()
+        try:
+            for collection in (db.assets, db.run_assets):
+                cursor = collection.find(
+                    {"project_id": project_id, "type": "screenshot"},
+                    {"metadata.url": 1, "value": 1},
+                )
+                async for doc in cursor:
+                    meta = doc.get("metadata") or {}
+                    existing_url = str(meta.get("url") or doc.get("value") or "").strip()
+                    if existing_url:
+                        existing_shot_keys.add(_shot_key(existing_url))
+        except Exception as skip_exc:
+            logger.warning("Existing screenshot lookup failed: %s", skip_exc)
+
+        before_skip = len(targets)
+        targets = [t for t in targets if _shot_key(t) not in existing_shot_keys]
+        cloud_targets = [t for t in cloud_targets if _shot_key(t) not in existing_shot_keys]
+        already_captured = max(0, before_skip - len(targets))
+
         shot_cfg = project.get("screenshot_options") or {}
         try:
             targeted_max_urls = max(
@@ -2284,12 +2313,35 @@ async def run_targeted_job(
         provider = GowitnessProvider()
 
         async def _screenshot_events():
+            if not screenshot_targets:
+                yield {
+                    "type": "log",
+                    "message": (
+                        f"[*] No new URLs to screenshot; {already_captured} URL(s) "
+                        "already have screenshots."
+                    ),
+                }
+                yield {
+                    "type": "scan_summary",
+                    "provider": "gowitness",
+                    "status": "SKIPPED",
+                    "count": 0,
+                    "reason": "all_already_captured",
+                }
+                return
             if cloud_targets:
                 yield {
                     "type": "log",
                     "message": (
                         f"[*] Including {len(cloud_targets)} cloud service URL(s) "
                         "related to the selected host(s)."
+                    ),
+                }
+            if already_captured:
+                yield {
+                    "type": "log",
+                    "message": (
+                        f"[*] Skipping {already_captured} URL(s) that already have screenshots."
                     ),
                 }
             if skipped_targets:

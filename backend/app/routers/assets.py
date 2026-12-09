@@ -562,6 +562,36 @@ async def get_dashboard_stats(project_id: str):
     }
 
 
+@router.get("/project/{project_id}/screenshot-urls")
+async def get_project_screenshot_urls(project_id: str):
+    """Returns every URL that already has a stored screenshot for this project."""
+    db = get_database()
+    if db is None:
+        raise HTTPException(status_code=500, detail="Database unavailable")
+    if not ObjectId.is_valid(project_id):
+        raise HTTPException(status_code=400, detail="Invalid project ID format")
+    project = await db.projects.find_one({"_id": ObjectId(project_id)})
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    urls = set()
+    for collection in (db.assets, db.run_assets):
+        try:
+            cursor = collection.find(
+                {"project_id": project_id, "type": "screenshot"},
+                {"metadata.url": 1, "value": 1},
+            )
+            async for doc in cursor:
+                meta = doc.get("metadata") or {}
+                value = str(meta.get("url") or doc.get("value") or "").strip()
+                if value:
+                    urls.add(value)
+        except Exception as exc:
+            logger.debug("Screenshot URL lookup failed: %s", exc)
+    ordered = sorted(urls)
+    return {"urls": ordered, "total": len(ordered)}
+
+
 @router.get("/project/{project_id}/screenshots")
 async def get_project_screenshots(
     project_id: str,

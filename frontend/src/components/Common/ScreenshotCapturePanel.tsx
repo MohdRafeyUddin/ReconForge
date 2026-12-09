@@ -18,7 +18,7 @@ export function normalizeScreenshotUrl(value?: string): string {
   return String(value || "").trim().replace(/\/+$/, "").toLowerCase();
 }
 
-function screenshotUrlKey(value?: string): string {
+export function screenshotUrlKey(value?: string): string {
   // Ignore scheme + trailing-slash differences, but keep host/path/query so
   // unrelated URLs on the same host never share a screenshot.
   return normalizeScreenshotUrl(value).replace(/^https?:\/\//, "");
@@ -176,6 +176,7 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [results, setResults] = useState<ScreenshotItem[]>([]);
+  const [capturedKeys, setCapturedKeys] = useState<Set<string>>(new Set());
   const cancelled = useRef(false);
 
   useEffect(() => {
@@ -183,6 +184,30 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
       cancelled.current = true;
     };
   }, []);
+
+  const refreshCapturedKeys = useCallback(async () => {
+    if (!projectId) return;
+    try {
+      const data: any = await apiCall(
+        `/assets/project/${projectId}/screenshot-urls`
+      );
+      const keys = new Set<string>(
+        (data?.urls || [])
+          .map((value: string) => screenshotUrlKey(value))
+          .filter(Boolean)
+      );
+      setCapturedKeys(keys);
+    } catch {
+      // non-fatal
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    refreshCapturedKeys();
+    const handler = () => refreshCapturedKeys();
+    window.addEventListener(SCREENSHOTS_UPDATED_EVENT, handler);
+    return () => window.removeEventListener(SCREENSHOTS_UPDATED_EVENT, handler);
+  }, [refreshCapturedKeys]);
 
   const uniqueUrls = useMemo(() => {
     const out: string[] = [];
@@ -202,13 +227,25 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
     return out;
   }, [urls]);
 
+  const remainingUrls = useMemo(
+    () =>
+      uniqueUrls.filter(
+        (value) => !capturedKeys.has(screenshotUrlKey(value))
+      ),
+    [uniqueUrls, capturedKeys]
+  );
+
   const capture = async () => {
     if (!projectId || busy) return;
     const parsed = parseInt(limit, 10);
     const count = Math.max(1, Math.min(Number.isFinite(parsed) && parsed > 0 ? parsed : defaultLimit, 1000));
-    const targets = uniqueUrls.slice(0, count);
+    const targets = remainingUrls.slice(0, count);
     if (targets.length === 0) {
-      setError("No screenshot-eligible URLs are available in this tab.");
+      setError(
+        uniqueUrls.length > 0
+          ? "All URLs in this tab already have screenshots."
+          : "No screenshot-eligible URLs are available in this tab."
+      );
       return;
     }
     setBusy(true);
@@ -292,11 +329,19 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
 
       setResults(items);
       onCaptured?.(items);
+      setCapturedKeys((prev) => {
+        const next = new Set(prev);
+        for (const item of items) {
+          if (item.url) next.add(screenshotUrlKey(item.url));
+        }
+        return next;
+      });
       try {
         window.dispatchEvent(new Event(SCREENSHOTS_UPDATED_EVENT));
       } catch {
         // ignore
       }
+      await refreshCapturedKeys();
       if (items.length > 0) {
         setStatus(
           `Captured ${items.length} screenshot(s) from the first ${targets.length} URL(s). They are shown inline in this tab and also in the global Screenshots tab.`
@@ -336,7 +381,10 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
             shows inline
           </span>
           <span className="text-[10px] font-mono text-slate-500">
-            {uniqueUrls.length} URL(s) in this tab
+            {remainingUrls.length} remaining / {uniqueUrls.length} total URL(s)
+            {uniqueUrls.length > 0 && remainingUrls.length === 0 && (
+              <span className="ml-1 text-cyber-success">— all captured</span>
+            )}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -355,7 +403,7 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
           <span className="text-[10px] font-mono text-slate-400 uppercase">links</span>
           <button
             onClick={capture}
-            disabled={busy || !projectId || uniqueUrls.length === 0}
+            disabled={busy || !projectId || remainingUrls.length === 0}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-cyber-accent/50 bg-cyber-accent/15 text-cyber-accent text-xs font-bold hover:bg-cyber-accent/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
