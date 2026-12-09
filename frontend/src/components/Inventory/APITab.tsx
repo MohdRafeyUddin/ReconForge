@@ -5,7 +5,12 @@ import { Pagination, usePagination } from "../Common/Pagination";
 import { FetchBodyButton } from "./FetchBodyButton";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
-import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
+import {
+  ScreenshotCapturePanel,
+  InlineScreenshot,
+  findScreenshotForUrl,
+  type ScreenshotItem,
+} from "../Common/ScreenshotCapturePanel";
 
 interface ApiEndpointRecord {
   url: string;
@@ -35,6 +40,7 @@ const TERMINAL = new Set(["completed", "failed", "stopped", "interrupted"]);
 
 export const APITab: React.FC<APITabProps> = ({ projectId }) => {
   const { getMark, setMark } = useRowMarks(projectId);
+  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
   const [records, setRecords] = useState<ApiEndpointRecord[]>([]);
   const [byType, setByType] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -212,6 +218,7 @@ export const APITab: React.FC<APITabProps> = ({ projectId }) => {
           projectId={projectId}
           urls={filtered.map((record) => record.url)}
           title="Screenshot API endpoints"
+          onCaptured={setInlineShots}
         />
       </div>
 
@@ -254,6 +261,10 @@ export const APITab: React.FC<APITabProps> = ({ projectId }) => {
                   className={`border-b border-dark-border/50 hover:bg-dark-hover/30 font-mono text-[11px] ${rowMarkClass(mark)}`}
                 >
                   <td className="p-3 break-all max-w-lg">
+                    <InlineScreenshot
+                      shot={findScreenshotForUrl(inlineShots, record.url)}
+                      className="mb-1"
+                    />
                     <a
                       href={record.url}
                       target="_blank"

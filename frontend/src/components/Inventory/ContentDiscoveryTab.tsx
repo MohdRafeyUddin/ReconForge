@@ -6,7 +6,12 @@ import { FetchBodyButton } from "./FetchBodyButton";
 import { apiCall } from "../../services/api";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
-import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
+import {
+  ScreenshotCapturePanel,
+  InlineScreenshot,
+  findScreenshotForUrl,
+  type ScreenshotItem,
+} from "../Common/ScreenshotCapturePanel";
 
 export interface ContentPathRecord {
   value: string;
@@ -53,6 +58,7 @@ export const ContentDiscoveryTab: React.FC<ContentDiscoveryTabProps> = ({
   latestScanTime,
 }) => {
   const { getMark, setMark } = useRowMarks(projectId);
+  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
   const [search, setSearch] = useState("");
   const [selectedHost, setSelectedHost] = useState<string>("all");
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
@@ -322,6 +328,7 @@ export const ContentDiscoveryTab: React.FC<ContentDiscoveryTabProps> = ({
           projectId={projectId}
           urls={filtered.map((r) => r.value)}
           title="Screenshot content paths"
+          onCaptured={setInlineShots}
         />
       </div>
 
@@ -367,6 +374,10 @@ export const ContentDiscoveryTab: React.FC<ContentDiscoveryTabProps> = ({
                   >
                     {/* URL: Copyable, plain text, no auto-open / auto-fetch */}
                     <td className="p-3.5 text-slate-200 break-all max-w-sm">
+                      <InlineScreenshot
+                        shot={findScreenshotForUrl(inlineShots, r.value)}
+                        className="mb-1"
+                      />
                       <div className="flex items-start gap-2">
                         <button
                           onClick={() => handleCopy(r.value)}

@@ -4,7 +4,12 @@ import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
 import { Pagination, usePagination } from "../Common/Pagination";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
-import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
+import {
+  ScreenshotCapturePanel,
+  InlineScreenshot,
+  findScreenshotForUrl,
+  type ScreenshotItem,
+} from "../Common/ScreenshotCapturePanel";
 
 export interface TakeoverRecord {
   subdomain: string;
@@ -43,6 +48,7 @@ const download = (content: string, filename: string) => {
 
 export const TakeoverTab: React.FC<TakeoverTabProps> = ({ records, projectName = "project", projectId }) => {
   const { getMark, setMark } = useRowMarks(projectId);
+  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
   const [search, setSearch] = useState("");
   const [filterStatus, setFilterStatus] = useState("all");
   const [showExport, setShowExport] = useState(false);
@@ -125,6 +131,7 @@ export const TakeoverTab: React.FC<TakeoverTabProps> = ({ records, projectName =
           projectId={projectId}
           urls={filtered.map((r) => `https://${r.subdomain}`)}
           title="Screenshot takeover hosts"
+          onCaptured={setInlineShots}
         />
       </div>
 
@@ -158,6 +165,10 @@ export const TakeoverTab: React.FC<TakeoverTabProps> = ({ records, projectName =
               return (
                 <tr key={`${r.subdomain}-${idx}`} className={`border-b border-dark-border hover:bg-dark-hover/30 transition-colors ${r.status === "Vulnerable" ? "bg-cyber-danger/[0.03]" : ""} ${rowMarkClass(mark)}`}>
                   <td className="p-4 font-bold text-slate-200 font-mono">
+                    <InlineScreenshot
+                      shot={findScreenshotForUrl(inlineShots, `https://${r.subdomain}`)}
+                      className="mb-1"
+                    />
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <a
                         href={`https://${r.subdomain}`}

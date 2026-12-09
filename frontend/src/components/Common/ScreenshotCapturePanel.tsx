@@ -5,7 +5,7 @@ import { apiCall, API_BASE_URL } from "../../services/api";
 const origin = API_BASE_URL.replace(/\/api\/v1\/?$/, "");
 const TERMINAL = new Set(["completed", "failed", "stopped", "interrupted"]);
 
-interface ScreenshotItem {
+export interface ScreenshotItem {
   url?: string;
   host?: string;
   filename?: string;
@@ -13,11 +13,60 @@ interface ScreenshotItem {
   first_seen?: string;
 }
 
+export function normalizeScreenshotUrl(value?: string): string {
+  return String(value || "").trim().replace(/\/+$/, "").toLowerCase();
+}
+
+export function findScreenshotForUrl(
+  items: ScreenshotItem[],
+  url: string
+): ScreenshotItem | null {
+  const normalized = normalizeScreenshotUrl(url);
+  if (!normalized) return null;
+  const exact = (items || []).find(
+    (item) => normalizeScreenshotUrl(item.url) === normalized
+  );
+  if (exact) return exact;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return (
+      (items || []).find((item) => String(item.host || "").toLowerCase() === host) ||
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
+export const InlineScreenshot: React.FC<{
+  shot?: ScreenshotItem | null;
+  className?: string;
+}> = ({ shot, className = "" }) => {
+  if (!shot?.image_url) return null;
+  return (
+    <a
+      href={`${origin}${shot.image_url}`}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={`block w-32 shrink-0 ${className}`}
+      title={shot.url || shot.host || "Screenshot"}
+    >
+      <img
+        src={`${origin}${shot.image_url}`}
+        alt={shot.url || shot.host || "Screenshot"}
+        className="w-32 h-20 object-cover rounded border border-dark-border bg-black/30"
+        loading="lazy"
+      />
+    </a>
+  );
+};
+
 interface ScreenshotCapturePanelProps {
   projectId?: string;
   urls: string[];
   defaultLimit?: number;
   title?: string;
+  onCaptured?: (items: ScreenshotItem[]) => void;
 }
 
 /**
@@ -31,6 +80,7 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
   urls,
   defaultLimit = 50,
   title = "Screenshots",
+  onCaptured,
 }) => {
   const [limit, setLimit] = useState(String(defaultLimit));
   const [busy, setBusy] = useState(false);
@@ -103,10 +153,11 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
         (item: ScreenshotItem) => Boolean(item.image_url)
       );
       setResults(items);
+      onCaptured?.(items);
       setStatus(
         items.length > 0
           ? `Captured ${items.length} screenshot(s) from the first ${targets.length} URL(s). Unreachable URLs were skipped.`
-          : `No reachable URLs were captured from the first ${targets.length} URL(s).`
+          : `No reachable URLs were captured from the first ${targets.length} URL(s) (first tried: ${targets[0]}). Dead/404 URLs are skipped.`
       );
     } catch (err: any) {
       setError(err?.message || "Screenshot capture failed");

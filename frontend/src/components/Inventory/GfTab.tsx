@@ -5,7 +5,12 @@ import { Pagination, usePagination } from "../Common/Pagination";
 import { FetchBodyButton } from "./FetchBodyButton";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
-import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
+import {
+  ScreenshotCapturePanel,
+  InlineScreenshot,
+  findScreenshotForUrl,
+  type ScreenshotItem,
+} from "../Common/ScreenshotCapturePanel";
 
 export interface GfUrlRecord {
   url: string;
@@ -58,6 +63,7 @@ const categoryColor = (cat: string) =>
 
 export const GfTab: React.FC<GfTabProps> = ({ records, projectId, projectName = "project" }) => {
   const { getMark, setMark } = useRowMarks(projectId);
+  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
   const [search, setSearch] = useState("");
   const [filterCat, setFilterCat] = useState("all");
   const [showExport, setShowExport] = useState(false);
@@ -160,6 +166,7 @@ export const GfTab: React.FC<GfTabProps> = ({ records, projectId, projectName = 
           projectId={projectId}
           urls={filtered.map((r) => r.url)}
           title="Screenshot GF URLs"
+          onCaptured={setInlineShots}
         />
       </div>
 
@@ -206,9 +213,12 @@ export const GfTab: React.FC<GfTabProps> = ({ records, projectId, projectName = 
                         const mark = getMark("gf_urls", url);
                         return (
                           <div key={idx} className={`px-4 py-2 font-mono text-[11px] text-slate-300 break-all hover:bg-dark-hover/20 transition-colors border-b border-dark-border/40 last:border-0 select-all flex items-center justify-between gap-2 ${rowMarkClass(mark)}`}>
-                            <a href={url} target="_blank" rel="noopener noreferrer" className="hover:text-cyber-accent hover:underline">
-                              <HighlightText text={url} highlight={search} />
-                            </a>
+                            <div className="flex items-center gap-2 min-w-0">
+                              <InlineScreenshot shot={findScreenshotForUrl(inlineShots, url)} />
+                              <a href={url} target="_blank" rel="noopener noreferrer" className="hover:text-cyber-accent hover:underline truncate">
+                                <HighlightText text={url} highlight={search} />
+                              </a>
+                            </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <FetchBodyButton projectId={projectId} url={url} compact />
                               {exactMatch && <ExactMatchBadge />}

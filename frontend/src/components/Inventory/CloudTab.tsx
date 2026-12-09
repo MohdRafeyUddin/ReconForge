@@ -5,7 +5,12 @@ import { Pagination, usePagination } from "../Common/Pagination";
 import { FetchBodyButton } from "./FetchBodyButton";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
-import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
+import {
+  ScreenshotCapturePanel,
+  InlineScreenshot,
+  findScreenshotForUrl,
+  type ScreenshotItem,
+} from "../Common/ScreenshotCapturePanel";
 
 interface CloudAsset {
   id: string;
@@ -22,6 +27,7 @@ interface CloudTabProps {
 
 export const CloudTab: React.FC<CloudTabProps> = ({ projectId }) => {
   const { getMark, setMark } = useRowMarks(projectId);
+  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
   const [items, setItems] = useState<CloudAsset[]>([]);
   const [providers, setProviders] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -129,6 +135,7 @@ export const CloudTab: React.FC<CloudTabProps> = ({ projectId }) => {
           projectId={projectId}
           urls={rows.map((row) => row.url).filter(Boolean)}
           title="Screenshot cloud URLs"
+          onCaptured={setInlineShots}
         />
       </div>
 
@@ -171,6 +178,10 @@ export const CloudTab: React.FC<CloudTabProps> = ({ projectId }) => {
                   className={`border-b border-dark-border/50 hover:bg-dark-hover/30 font-mono text-[11px] ${rowMarkClass(mark)}`}
                 >
                   <td className="p-3 break-all max-w-md">
+                    <InlineScreenshot
+                      shot={findScreenshotForUrl(inlineShots, row.url)}
+                      className="mb-1"
+                    />
                     <a
                       href={row.url}
                       target="_blank"

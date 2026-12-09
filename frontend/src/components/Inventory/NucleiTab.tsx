@@ -4,7 +4,12 @@ import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
 import { Pagination, usePagination } from "../Common/Pagination";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
-import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
+import {
+  ScreenshotCapturePanel,
+  InlineScreenshot,
+  findScreenshotForUrl,
+  type ScreenshotItem,
+} from "../Common/ScreenshotCapturePanel";
 
 export interface NucleiFindingRecord {
   template_id?: string;
@@ -70,6 +75,7 @@ export const NucleiTab: React.FC<NucleiTabProps> = ({
   initialSeverityFilter = null,
 }) => {
   const { getMark, setMark } = useRowMarks(projectId);
+  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
   const [search, setSearch] = useState("");
   const [filterSeverity, setFilterSeverity] = useState("all");
   const [filterHost, setFilterHost] = useState("all");
@@ -329,6 +335,7 @@ export const NucleiTab: React.FC<NucleiTabProps> = ({
           projectId={projectId}
           urls={filtered.map((finding) => finding.matched_url || finding.endpoint || "").filter(Boolean)}
           title="Screenshot finding URLs"
+          onCaptured={setInlineShots}
         />
       </div>
 
@@ -406,7 +413,11 @@ export const NucleiTab: React.FC<NucleiTabProps> = ({
                           {exactMatch && <ExactMatchBadge />}
                         </div>
                       </td>
-                      <td className="p-4 max-w-xs truncate text-slate-300" title={f.matched_url || f.endpoint || ""}>
+                      <td className="p-4 max-w-xs text-slate-300" title={f.matched_url || f.endpoint || ""}>
+                        <InlineScreenshot
+                          shot={findScreenshotForUrl(inlineShots, f.matched_url || f.endpoint || "")}
+                          className="mb-1"
+                        />
                         {f.matched_url || f.endpoint ? (
                           <a
                             href={f.matched_url || f.endpoint}

@@ -4,7 +4,12 @@ import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
 import { Pagination, usePagination } from "../Common/Pagination";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
-import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
+import {
+  ScreenshotCapturePanel,
+  InlineScreenshot,
+  findScreenshotForUrl,
+  type ScreenshotItem,
+} from "../Common/ScreenshotCapturePanel";
 
 export interface DnsRecord {
   subdomain: string;
@@ -38,6 +43,7 @@ export const DnsTab: React.FC<DnsTabProps> = ({
   projectId,
 }) => {
   const { getMark, setMark } = useRowMarks(projectId);
+  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
   const [search, setSearch] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("subdomain");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
@@ -205,6 +211,7 @@ export const DnsTab: React.FC<DnsTabProps> = ({
           projectId={projectId}
           urls={sorted.map((r) => r.url || `https://${r.subdomain}`)}
           title="Screenshot DNS records"
+          onCaptured={setInlineShots}
         />
       </div>
 
@@ -265,6 +272,10 @@ export const DnsTab: React.FC<DnsTabProps> = ({
                     className={`border-b border-dark-border hover:bg-dark-hover/30 transition-colors ${rowMarkClass(mark)}`}
                   >
                     <td className="p-4 font-bold text-slate-200 font-mono">
+                      <InlineScreenshot
+                        shot={findScreenshotForUrl(inlineShots, r.url || `https://${r.subdomain}`)}
+                        className="mb-1"
+                      />
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <a
                           href={r.url && /^https?:\/\//i.test(r.url) ? r.url : `https://${r.subdomain}`}

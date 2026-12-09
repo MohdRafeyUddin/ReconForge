@@ -5,7 +5,12 @@ import { Pagination, usePagination } from "../Common/Pagination";
 import { FetchBodyButton } from "./FetchBodyButton";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
-import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
+import {
+  ScreenshotCapturePanel,
+  InlineScreenshot,
+  findScreenshotForUrl,
+  type ScreenshotItem,
+} from "../Common/ScreenshotCapturePanel";
 
 export interface NormalizedUrlRecord {
   original_url: string;
@@ -40,6 +45,7 @@ const download = (content: string, filename: string) => {
 
 export const NormalizedUrlTab: React.FC<NormalizedUrlTabProps> = ({ records, projectId, projectName = "project" }) => {
   const { getMark, setMark } = useRowMarks(projectId);
+  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
   const [search, setSearch] = useState("");
   const [showExport, setShowExport] = useState(false);
 
@@ -97,6 +103,7 @@ export const NormalizedUrlTab: React.FC<NormalizedUrlTabProps> = ({ records, pro
           projectId={projectId}
           urls={filtered.map((r) => r.normalized_url)}
           title="Screenshot normalized URLs"
+          onCaptured={setInlineShots}
         />
       </div>
 
@@ -132,6 +139,10 @@ export const NormalizedUrlTab: React.FC<NormalizedUrlTabProps> = ({ records, pro
                     </a>
                   </td>
                   <td className="p-4 font-mono text-cyber-accent break-all max-w-xs">
+                    <InlineScreenshot
+                      shot={findScreenshotForUrl(inlineShots, r.normalized_url)}
+                      className="mb-1"
+                    />
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <a href={r.normalized_url} target="_blank" rel="noopener noreferrer" className="hover:underline transition-colors">
                         <HighlightText text={r.normalized_url} highlight={search} />
