@@ -10,6 +10,7 @@ import {
   InlineScreenshot,
   findScreenshotForUrl,
   useProjectScreenshots,
+  CapturedScreenshotGallery,
   type ScreenshotItem,
 } from "../Common/ScreenshotCapturePanel";
 
@@ -100,12 +101,16 @@ export const NormalizedUrlTab: React.FC<NormalizedUrlTabProps> = ({ records, pro
         </div>
       </div>
 
-      <div className="px-4 pb-3">
+      <div className="px-4 pb-3 space-y-3">
         <ScreenshotCapturePanel
           projectId={projectId}
           urls={filtered.map((r) => r.normalized_url)}
           title="Screenshot normalized URLs"
           onCaptured={setInlineShots}
+        />
+        <CapturedScreenshotGallery
+          items={inlineShots.length > 0 ? inlineShots : projectShots}
+          title="Captured normalized-URL screenshots"
         />
       </div>
 

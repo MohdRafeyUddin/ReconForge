@@ -91,6 +91,53 @@ export const InlineScreenshot: React.FC<{
 
 export const SCREENSHOTS_UPDATED_EVENT = "reconforge:screenshots-updated";
 
+export const CapturedScreenshotGallery: React.FC<{
+  items: ScreenshotItem[];
+  title?: string;
+  max?: number;
+}> = ({ items, title = "Captured screenshots", max = 60 }) => {
+  const visible = (items || []).filter((item) => Boolean(item.image_url)).slice(0, max);
+  if (visible.length === 0) return null;
+  return (
+    <div className="bg-dark-bg/60 border border-dark-border rounded-lg p-3">
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-200">
+          {title} — {visible.length}
+        </span>
+        <span className="text-[10px] font-mono text-slate-500">
+          Screenshot + URL, shown inside this tab
+        </span>
+      </div>
+      <div className="flex flex-wrap gap-2 max-h-64 overflow-y-auto">
+        {visible.map((item, idx) => (
+          <div
+            key={`${item.image_url}-${idx}`}
+            className="w-44 bg-dark-card border border-dark-border rounded overflow-hidden"
+          >
+            <a
+              href={`${origin}${item.image_url}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="block"
+              title={item.url || item.host || "Screenshot"}
+            >
+              <img
+                src={`${origin}${item.image_url}`}
+                alt={item.url || item.host || "Screenshot"}
+                className="w-full h-24 object-cover bg-black/30"
+                loading="lazy"
+              />
+            </a>
+            <div className="p-1.5 text-[9px] font-mono text-cyber-accent break-all leading-tight">
+              {item.url || item.host || "captured URL"}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
 /**
  * Loads the latest screenshot run for a project and refreshes whenever a
  * capture panel (or the Extracted URL Actions screenshot run) reports new
