@@ -5,6 +5,7 @@ import { Pagination, usePagination } from "../Common/Pagination";
 import { FetchBodyButton } from "./FetchBodyButton";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
+import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
 
 export interface NormalizedUrlRecord {
   original_url: string;
@@ -89,6 +90,14 @@ export const NormalizedUrlTab: React.FC<NormalizedUrlTabProps> = ({ records, pro
             </div>
           )}
         </div>
+      </div>
+
+      <div className="px-4 pb-3">
+        <ScreenshotCapturePanel
+          projectId={projectId}
+          urls={filtered.map((r) => r.normalized_url)}
+          title="Screenshot normalized URLs"
+        />
       </div>
 
       <div className="overflow-x-auto">

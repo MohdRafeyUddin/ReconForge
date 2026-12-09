@@ -5,6 +5,7 @@ import { Pagination, usePagination } from "../Common/Pagination";
 import { FetchBodyButton } from "./FetchBodyButton";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
+import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
 
 export interface GfUrlRecord {
   url: string;
@@ -152,6 +153,14 @@ export const GfTab: React.FC<GfTabProps> = ({ records, projectId, projectName = 
             )}
           </div>
         </div>
+      </div>
+
+      <div className="px-4 pt-4">
+        <ScreenshotCapturePanel
+          projectId={projectId}
+          urls={filtered.map((r) => r.url)}
+          title="Screenshot GF URLs"
+        />
       </div>
 
       {/* Grouped by category */}

@@ -5,6 +5,7 @@ import { Pagination, usePagination } from "../Common/Pagination";
 import { FetchBodyButton } from "./FetchBodyButton";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
+import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
 
 interface ApiEndpointRecord {
   url: string;
@@ -205,6 +206,14 @@ export const APITab: React.FC<APITabProps> = ({ projectId }) => {
           )}
         </div>
       )}
+
+      <div className="px-4 pb-3">
+        <ScreenshotCapturePanel
+          projectId={projectId}
+          urls={filtered.map((record) => record.url)}
+          title="Screenshot API endpoints"
+        />
+      </div>
 
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs border-collapse">

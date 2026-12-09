@@ -21,6 +21,7 @@ import { HighlightText, ExactMatchBadge, getExactMatchFields } from "../Common/H
 import { Pagination, usePagination } from "../Common/Pagination";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
+import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
 
 const getRootDomain = (domain: string): string => {
   if (!domain || typeof domain !== "string") return "";
@@ -777,6 +778,13 @@ export const AssetTable: React.FC<AssetTableProps> = ({
             <h3 className="text-xs font-mono uppercase tracking-wider text-cyber-accent">Reconnaissance Context</h3>
             <span className="text-[10px] font-mono text-slate-500">{reconInfoRecords.length} info-level Nuclei match(es) — not scored as vulnerabilities</span>
           </div>
+          <div className="mb-3">
+            <ScreenshotCapturePanel
+              projectId={projectId}
+              urls={reconInfoRecords.map((r) => r.matched_url).filter(Boolean)}
+              title="Screenshot recon URLs"
+            />
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
@@ -836,6 +844,13 @@ export const AssetTable: React.FC<AssetTableProps> = ({
             <span className="text-[10px] font-mono text-slate-500">
               {secretRecords.length} masked candidate(s). Raw secret values are never stored, logged or exported.
             </span>
+          </div>
+          <div className="mb-3">
+            <ScreenshotCapturePanel
+              projectId={projectId}
+              urls={secretRecords.map((r) => r.url).filter(Boolean)}
+              title="Screenshot secret source URLs"
+            />
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
@@ -931,6 +946,13 @@ export const AssetTable: React.FC<AssetTableProps> = ({
       {/* Historical URLs Tab */}
       {activeInventoryTab === "historical_urls" && (
         <div className="bg-dark-card border border-dark-border rounded-xl glass p-4">
+          <div className="mb-3">
+            <ScreenshotCapturePanel
+              projectId={projectId}
+              urls={filteredHistoricalUrls.map((r) => r.url)}
+              title="Screenshot historical URLs"
+            />
+          </div>
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4 border-b border-dark-border pb-3">
             <div>
               <h3 className="text-xs font-mono uppercase tracking-wider text-cyber-accent">Historical URL Inventory</h3>
@@ -1041,6 +1063,13 @@ export const AssetTable: React.FC<AssetTableProps> = ({
       {/* JavaScript Files Tab */}
       {activeInventoryTab === "js_files" && (
         <div className="bg-dark-card border border-dark-border rounded-xl glass p-4">
+          <div className="mb-3">
+            <ScreenshotCapturePanel
+              projectId={projectId}
+              urls={filteredJavascriptFiles.map((r) => r.url)}
+              title="Screenshot JS URLs"
+            />
+          </div>
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4 border-b border-dark-border pb-3">
             <div>
               <h3 className="text-xs font-mono uppercase tracking-wider text-cyber-accent">JavaScript File Inventory</h3>
@@ -1138,6 +1167,20 @@ export const AssetTable: React.FC<AssetTableProps> = ({
       {/* Existing Assets Tab */}
       {activeInventoryTab === "assets" && (
     <div className="bg-dark-card border border-dark-border rounded-xl glass overflow-hidden">
+      <div className="p-4 pb-0">
+        <ScreenshotCapturePanel
+          projectId={projectId}
+          urls={filteredAssets
+            .map((asset) =>
+              asset.metadata?.url ||
+              (String(asset.domain || "").startsWith("http")
+                ? asset.domain
+                : asset.domain ? `https://${asset.domain}` : "")
+            )
+            .filter(Boolean)}
+          title="Screenshot assets"
+        />
+      </div>
       {/* Filtering Toolbar */}
       <div className="p-4 border-b border-dark-border flex flex-col md:flex-row space-y-3 md:space-y-0 md:space-x-4 items-center justify-between bg-dark-bg/50">
         <div className="relative w-full md:max-w-xs">

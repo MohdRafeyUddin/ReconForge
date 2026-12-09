@@ -6,6 +6,7 @@ import { FetchBodyButton } from "./FetchBodyButton";
 import { apiCall } from "../../services/api";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
+import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
 
 export interface ContentPathRecord {
   value: string;
@@ -316,6 +317,14 @@ export const ContentDiscoveryTab: React.FC<ContentDiscoveryTabProps> = ({
       </div>
 
       {/* Table Area */}
+      <div className="px-4 pb-3">
+        <ScreenshotCapturePanel
+          projectId={projectId}
+          urls={filtered.map((r) => r.value)}
+          title="Screenshot content paths"
+        />
+      </div>
+
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs border-collapse">
           <thead>

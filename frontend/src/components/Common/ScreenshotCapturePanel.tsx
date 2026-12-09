@@ -1,0 +1,198 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Camera, Loader2, AlertCircle, CheckCircle2 } from "lucide-react";
+import { apiCall, API_BASE_URL } from "../../services/api";
+
+const origin = API_BASE_URL.replace(/\/api\/v1\/?$/, "");
+const TERMINAL = new Set(["completed", "failed", "stopped", "interrupted"]);
+
+interface ScreenshotItem {
+  url?: string;
+  host?: string;
+  filename?: string;
+  image_url?: string;
+  first_seen?: string;
+}
+
+interface ScreenshotCapturePanelProps {
+  projectId?: string;
+  urls: string[];
+  defaultLimit?: number;
+  title?: string;
+}
+
+/**
+ * Per-tab screenshot capture: take the first N URLs from the current tab,
+ * screenshot them through the targeted GoWitness run, and show the captured
+ * images (with URLs) inside this tab. Unreachable URLs produce no screenshot
+ * and are omitted.
+ */
+export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
+  projectId,
+  urls,
+  defaultLimit = 50,
+  title = "Screenshots",
+}) => {
+  const [limit, setLimit] = useState(String(defaultLimit));
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [results, setResults] = useState<ScreenshotItem[]>([]);
+  const cancelled = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      cancelled.current = true;
+    };
+  }, []);
+
+  const uniqueUrls = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of urls || []) {
+      let value = String(raw || "").trim();
+      if (!value) continue;
+      if (!/^https?:\/\//i.test(value)) {
+        if (!/^[a-z0-9.-]+\.[a-z]{2,}(:\d+)?(\/|$)/i.test(value)) continue;
+        value = `https://${value}`;
+      }
+      if (!seen.has(value)) {
+        seen.add(value);
+        out.push(value);
+      }
+    }
+    return out;
+  }, [urls]);
+
+  const capture = async () => {
+    if (!projectId || busy) return;
+    const parsed = parseInt(limit, 10);
+    const count = Math.max(1, Math.min(Number.isFinite(parsed) && parsed > 0 ? parsed : defaultLimit, 1000));
+    const targets = uniqueUrls.slice(0, count);
+    if (targets.length === 0) {
+      setError("No screenshot-eligible URLs are available in this tab.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setResults([]);
+    setStatus(`Screenshotting the first ${targets.length} URL(s)...`);
+    try {
+      const timeCap = Math.max(300, Math.min(3600, targets.length * 15));
+      const created: any = await apiCall(`/jobs/project/${projectId}/targeted`, {
+        method: "POST",
+        body: JSON.stringify({
+          tool: "screenshots",
+          hosts: targets,
+          time_cap_seconds: timeCap,
+        }),
+      });
+      let job: any = created;
+      for (let i = 0; i < 800; i++) {
+        if (cancelled.current) return;
+        if (job?.status && TERMINAL.has(String(job.status))) break;
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        job = await apiCall(`/jobs/${created.id}`);
+      }
+      if (String(job?.status || "") === "failed") {
+        throw new Error("Screenshot run failed");
+      }
+      const shots: any = await apiCall(
+        `/assets/project/${projectId}/screenshots?job_id=${encodeURIComponent(created.id)}`
+      ).catch(() => ({ items: [] }));
+      const items = (shots.items || []).filter(
+        (item: ScreenshotItem) => Boolean(item.image_url)
+      );
+      setResults(items);
+      setStatus(
+        items.length > 0
+          ? `Captured ${items.length} screenshot(s) from the first ${targets.length} URL(s). Unreachable URLs were skipped.`
+          : `No reachable URLs were captured from the first ${targets.length} URL(s).`
+      );
+    } catch (err: any) {
+      setError(err?.message || "Screenshot capture failed");
+      setStatus("");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="bg-dark-bg/60 border border-dark-border rounded-lg p-3 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <Camera className="w-4 h-4 text-cyber-accent" />
+          <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-slate-200">
+            {title}
+          </span>
+          <span className="text-[10px] font-mono text-slate-500">
+            {uniqueUrls.length} URL(s) in this tab
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="text-[10px] font-mono text-slate-400 uppercase">
+            First
+          </label>
+          <input
+            type="number"
+            min={1}
+            max={1000}
+            value={limit}
+            onChange={(e) => setLimit(e.target.value)}
+            className="w-20 bg-dark-input border border-dark-border rounded px-2 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-cyber-accent"
+            title="Number of URLs to screenshot"
+          />
+          <span className="text-[10px] font-mono text-slate-400 uppercase">links</span>
+          <button
+            onClick={capture}
+            disabled={busy || !projectId || uniqueUrls.length === 0}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-cyber-accent/50 bg-cyber-accent/15 text-cyber-accent text-xs font-bold hover:bg-cyber-accent/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+          >
+            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
+            <span>{busy ? "Capturing..." : "Screenshot"}</span>
+          </button>
+        </div>
+      </div>
+
+      {status && !error && (
+        <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400">
+          {busy ? (
+            <Loader2 className="w-3 h-3 animate-spin text-cyber-accent" />
+          ) : (
+            <CheckCircle2 className="w-3 h-3 text-cyber-success" />
+          )}
+          <span>{status}</span>
+        </div>
+      )}
+      {error && (
+        <div className="flex items-center gap-2 text-[10px] font-mono text-rose-300">
+          <AlertCircle className="w-3 h-3" /> {error}
+        </div>
+      )}
+
+      {results.length > 0 && (
+        <div className="flex flex-wrap gap-2 max-h-72 overflow-y-auto pt-1">
+          {results.map((item, idx) => (
+            <a
+              key={`${item.image_url}-${idx}`}
+              href={`${origin}${item.image_url}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-44 shrink-0 bg-dark-card border border-dark-border rounded overflow-hidden hover:border-cyber-accent/50 transition-colors"
+              title={item.url || item.host || "Screenshot"}
+            >
+              <img
+                src={`${origin}${item.image_url}`}
+                alt={item.url || item.host || "Screenshot"}
+                className="w-full h-24 object-cover bg-black/30"
+                loading="lazy"
+              />
+              <div className="p-1.5 text-[9px] font-mono text-cyber-accent break-all leading-tight">
+                {item.url || item.host || "captured URL"}
+              </div>
+            </a>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

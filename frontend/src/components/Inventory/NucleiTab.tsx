@@ -4,6 +4,7 @@ import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
 import { Pagination, usePagination } from "../Common/Pagination";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
+import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
 
 export interface NucleiFindingRecord {
   template_id?: string;
@@ -323,6 +324,14 @@ export const NucleiTab: React.FC<NucleiTabProps> = ({
       </div>
 
       {/* Grid Table */}
+      <div className="px-4 pb-3">
+        <ScreenshotCapturePanel
+          projectId={projectId}
+          urls={filtered.map((finding) => finding.matched_url || finding.endpoint || "").filter(Boolean)}
+          title="Screenshot finding URLs"
+        />
+      </div>
+
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs border-collapse">
           <thead>

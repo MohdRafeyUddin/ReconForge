@@ -4,6 +4,7 @@ import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
 import { Pagination, usePagination } from "../Common/Pagination";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
+import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
 
 export interface TakeoverRecord {
   subdomain: string;
@@ -119,6 +120,14 @@ export const TakeoverTab: React.FC<TakeoverTabProps> = ({ records, projectName =
           </div>
         </div>
       </div>
+      <div className="px-4 pb-3">
+        <ScreenshotCapturePanel
+          projectId={projectId}
+          urls={filtered.map((r) => `https://${r.subdomain}`)}
+          title="Screenshot takeover hosts"
+        />
+      </div>
+
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs border-collapse">
           <thead>

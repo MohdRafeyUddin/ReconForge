@@ -5,6 +5,7 @@ import { Pagination, usePagination } from "../Common/Pagination";
 import { FetchBodyButton } from "./FetchBodyButton";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
+import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
 
 interface CloudAsset {
   id: string;
@@ -122,6 +123,14 @@ export const CloudTab: React.FC<CloudTabProps> = ({ projectId }) => {
           <AlertCircle className="w-4 h-4" /> {error}
         </div>
       )}
+
+      <div className="px-4 pb-3">
+        <ScreenshotCapturePanel
+          projectId={projectId}
+          urls={rows.map((row) => row.url).filter(Boolean)}
+          title="Screenshot cloud URLs"
+        />
+      </div>
 
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs border-collapse">

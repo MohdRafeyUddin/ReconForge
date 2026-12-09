@@ -4,6 +4,7 @@ import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
 import { Pagination, usePagination } from "../Common/Pagination";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
+import { ScreenshotCapturePanel } from "../Common/ScreenshotCapturePanel";
 
 export interface DnsRecord {
   subdomain: string;
@@ -197,6 +198,14 @@ export const DnsTab: React.FC<DnsTabProps> = ({
           )}
           </div>
         </div>
+      </div>
+
+      <div className="px-4 pb-3">
+        <ScreenshotCapturePanel
+          projectId={projectId}
+          urls={sorted.map((r) => r.url || `https://${r.subdomain}`)}
+          title="Screenshot DNS records"
+        />
       </div>
 
       {/* Table */}
