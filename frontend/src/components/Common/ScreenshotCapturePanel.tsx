@@ -144,21 +144,21 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
         await new Promise((resolve) => setTimeout(resolve, 1500));
         job = await apiCall(`/jobs/${created.id}`);
       }
-      // Prefer the job-scoped list, then fall back to the full project list
-      // filtered by this job, then by the requested URLs/hosts. This keeps the
-      // inline mapping working even if the job-scoped selection is unavailable.
-      let items: ScreenshotItem[] = [];
-      try {
-        const jobShots: any = await apiCall(
-          `/assets/project/${projectId}/screenshots?job_id=${encodeURIComponent(created.id)}`
-        );
-        items = (jobShots.items || []).filter(
-          (item: ScreenshotItem) => Boolean(item.image_url)
-        );
-      } catch {
-        items = [];
-      }
-      if (items.length === 0) {
+      // Screenshot assets can become visible a moment after the job reports
+      // completed. Retry the lookup a few times before giving up.
+      const fetchCaptured = async (): Promise<ScreenshotItem[]> => {
+        let items: ScreenshotItem[] = [];
+        try {
+          const jobShots: any = await apiCall(
+            `/assets/project/${projectId}/screenshots?job_id=${encodeURIComponent(created.id)}`
+          );
+          items = (jobShots.items || []).filter(
+            (item: ScreenshotItem) => Boolean(item.image_url)
+          );
+        } catch {
+          items = [];
+        }
+        if (items.length > 0) return items;
         try {
           const allShots: any = await apiCall(
             `/assets/project/${projectId}/screenshots`
@@ -166,44 +166,57 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
           const allItems = (allShots.items || []).filter(
             (item: ScreenshotItem) => Boolean(item.image_url)
           );
-          items = allItems.filter(
+          const byJob = allItems.filter(
             (item: ScreenshotItem) =>
               String(item.job_id || "") === String(created.id)
           );
-          if (items.length === 0) {
-            const wantedUrls = new Set(targets.map((u) => normalizeScreenshotUrl(u)));
-            const wantedHosts = new Set(
-              targets
-                .map((u) => {
-                  try {
-                    return new URL(u).hostname.toLowerCase();
-                  } catch {
-                    return "";
-                  }
-                })
-                .filter(Boolean)
-            );
-            items = allItems.filter((item: ScreenshotItem) => {
-              const urlMatch = wantedUrls.has(normalizeScreenshotUrl(item.url));
-              const hostMatch =
-                Boolean(item.host) &&
-                wantedHosts.has(String(item.host).toLowerCase());
-              return urlMatch || hostMatch;
-            });
-          }
+          if (byJob.length > 0) return byJob;
+          const wantedUrls = new Set(targets.map((u) => normalizeScreenshotUrl(u)));
+          const wantedHosts = new Set(
+            targets
+              .map((u) => {
+                try {
+                  return new URL(u).hostname.toLowerCase();
+                } catch {
+                  return "";
+                }
+              })
+              .filter(Boolean)
+          );
+          return allItems.filter((item: ScreenshotItem) => {
+            const urlMatch = wantedUrls.has(normalizeScreenshotUrl(item.url));
+            const hostMatch =
+              Boolean(item.host) &&
+              wantedHosts.has(String(item.host).toLowerCase());
+            return urlMatch || hostMatch;
+          });
         } catch {
-          // ignore
+          return items;
         }
+      };
+
+      let items = await fetchCaptured();
+      for (let attempt = 0; items.length === 0 && attempt < 6; attempt++) {
+        if (cancelled.current) return;
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        items = await fetchCaptured();
       }
+
       setResults(items);
       onCaptured?.(items);
-      setStatus(
-        items.length > 0
-          ? `Captured ${items.length} screenshot(s) from the first ${targets.length} URL(s). They are shown inline in this tab and also in the global Screenshots tab.`
-          : String(job?.status || "") === "failed"
-            ? `Screenshot run failed; no images were captured for the first ${targets.length} URL(s).`
-            : `No reachable URLs were captured from the first ${targets.length} URL(s) (first tried: ${targets[0]}). Dead/404 URLs are skipped.`
-      );
+      if (items.length > 0) {
+        setStatus(
+          `Captured ${items.length} screenshot(s) from the first ${targets.length} URL(s). They are shown inline in this tab and also in the global Screenshots tab.`
+        );
+      } else if (String(job?.status || "") === "failed") {
+        setError(`Screenshot run failed; no images were captured for the first ${targets.length} URL(s).`);
+        setStatus("");
+      } else {
+        setError(
+          `No reachable URLs were captured from the first ${targets.length} URL(s) (first tried: ${targets[0]}). Dead/404 URLs are skipped — try a higher number or live rows.`
+        );
+        setStatus("");
+      }
     } catch (err: any) {
       setError(err?.message || "Screenshot capture failed");
       setStatus("");
