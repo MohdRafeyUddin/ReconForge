@@ -3,6 +3,12 @@ import { Search, Copy, ChevronUp, ChevronDown, Download } from "lucide-react";
 import { HighlightText, ExactMatchBadge } from "../Common/HighlightText";
 import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
+import {
+  ScreenshotCapturePanel,
+  InlineScreenshot,
+  findScreenshotForUrl,
+  type ScreenshotItem,
+} from "../Common/ScreenshotCapturePanel";
 
 interface SubdomainAsset {
   id: string;
@@ -44,6 +50,7 @@ type SortKey = "domain" | "first_seen" | "last_seen";
 
 export const SubdomainsTab: React.FC<SubdomainsTabProps> = ({ subdomains, projectId }) => {
   const { getMark, setMark } = useRowMarks(projectId);
+  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
   const [search, setSearch] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("domain");
   const [sortAsc, setSortAsc] = useState(true);
@@ -172,6 +179,15 @@ export const SubdomainsTab: React.FC<SubdomainsTabProps> = ({ subdomains, projec
         </div>
       </div>
 
+      <div className="px-4 pb-3">
+        <ScreenshotCapturePanel
+          projectId={projectId}
+          urls={sorted.map((s) => s.metadata?.url || `https://${s.domain}`)}
+          title="Screenshot subdomains"
+          onCaptured={setInlineShots}
+        />
+      </div>
+
       {/* Table */}
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs border-collapse">
@@ -222,6 +238,10 @@ export const SubdomainsTab: React.FC<SubdomainsTabProps> = ({ subdomains, projec
                     className={`border-b border-dark-border hover:bg-dark-hover/30 transition-colors duration-150 ${rowMarkClass(mark)}`}
                   >
                     <td className="p-4 font-bold text-slate-200 font-mono">
+                      <InlineScreenshot
+                        shot={findScreenshotForUrl(inlineShots, asset.metadata?.url || `https://${asset.domain}`)}
+                        className="mb-1"
+                      />
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <a
                           href={
