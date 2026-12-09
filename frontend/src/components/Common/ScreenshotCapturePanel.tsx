@@ -18,51 +18,30 @@ export function normalizeScreenshotUrl(value?: string): string {
   return String(value || "").trim().replace(/\/+$/, "").toLowerCase();
 }
 
+function screenshotUrlKey(value?: string): string {
+  // Ignore scheme + trailing-slash differences, but keep host/path/query so
+  // unrelated URLs on the same host never share a screenshot.
+  return normalizeScreenshotUrl(value).replace(/^https?:\/\//, "");
+}
+
 export function findScreenshotForUrl(
   items: ScreenshotItem[],
   url: string
 ): ScreenshotItem | null {
   const raw = String(url || "").trim();
   if (!raw) return null;
-  // Normalized URL records are sometimes scheme-less (e.g. "www.example.com/x")
-  // while screenshot assets use https:// URLs. Compare all variants.
   const candidates = [raw];
   if (!/^https?:\/\//i.test(raw)) {
     candidates.push(`https://${raw}`, `http://${raw}`);
   }
-  const normalized = new Set(candidates.map(normalizeScreenshotUrl));
-  const exact = (items || []).find(
-    (item) =>
-      normalized.has(normalizeScreenshotUrl(item.url)) ||
-      normalized.has(normalizeScreenshotUrl(item.host))
-  );
-  if (exact) return exact;
-
-  const hosts = new Set<string>();
-  for (const candidate of candidates) {
-    try {
-      hosts.add(new URL(candidate).hostname.toLowerCase());
-    } catch {
-      // ignore
-    }
-    const bare = candidate.split("/")[0].split(":")[0].trim().toLowerCase();
-    if (bare) hosts.add(bare);
-  }
+  const wanted = new Set(candidates.map(screenshotUrlKey).filter(Boolean));
+  if (wanted.size === 0) return null;
+  // Exact URL match only (scheme-insensitive). If this URL was not captured,
+  // no screenshot is shown for the row.
   return (
-    (items || []).find((item) => {
-      const explicitHost = String(item.host || "").toLowerCase();
-      if (explicitHost && hosts.has(explicitHost)) return true;
-      const itemRaw = String(item.url || "").trim();
-      try {
-        if (new URL(itemRaw).hostname.toLowerCase() && hosts.has(new URL(itemRaw).hostname.toLowerCase())) {
-          return true;
-        }
-      } catch {
-        // scheme-less item URL fallback
-      }
-      const itemBare = itemRaw.split("/")[0].split(":")[0].trim().toLowerCase();
-      return Boolean(itemBare && hosts.has(itemBare));
-    }) || null
+    (items || []).find(
+      (item) => Boolean(item.url) && wanted.has(screenshotUrlKey(item.url))
+    ) || null
   );
 }
 
