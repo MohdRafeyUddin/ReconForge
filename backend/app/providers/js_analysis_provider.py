@@ -28,6 +28,20 @@ from app.core.phase8_config import get_phase8_config
 from app.core.scope import is_in_scope, is_valid_url, sanitize_url
 from app.providers.base import BaseProvider
 
+
+def looks_like_html_document(body: bytes, content_type: str = "") -> bool:
+    """True when a "JS" fetch actually returned an HTML/WAF challenge page."""
+    ctype = str(content_type or "").lower()
+    if "text/html" in ctype or "application/xhtml" in ctype:
+        return True
+    head = (body or b"")[:4096].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    return (
+        head.startswith(b"<!doctype html")
+        or head.startswith(b"<html")
+        or head.startswith(b"<head")
+        or head.startswith(b"<meta")
+    )
+
 logger = logging.getLogger("reconforge.providers.js_analysis")
 
 # backend/storage/js/{project_id}/{sha256}.js
@@ -395,6 +409,7 @@ class JsAnalysisProvider(BaseProvider):
         downloaded: List[Dict[str, Any]] = []
         sourcemap_urls: List[str] = []
         fetched_sourcemaps: List[str] = []
+        blocked_html_files = 0
         delay = 1.0 / max(int(rate_limit or 10), 1)
         start_ts = time.time()
 
@@ -417,6 +432,7 @@ class JsAnalysisProvider(BaseProvider):
                         if resp.status_code >= 400:
                             yield {"type": "log", "message": f"[-] JS Analysis: {js_url} returned HTTP {resp.status_code}; skipping."}
                             continue
+                        content_type = resp.headers.get("content-type", "")
                         final_url = str(resp.url)
                         if scope_cfg and not is_in_scope(final_url, scope_cfg):
                             yield {
@@ -442,6 +458,17 @@ class JsAnalysisProvider(BaseProvider):
                     raw_body = b"".join(chunks)
                     if not raw_body:
                         yield {"type": "log", "message": f"[-] JS Analysis: {js_url} returned an empty body; not hashed."}
+                        continue
+                    if looks_like_html_document(raw_body, content_type):
+                        blocked_html_files += 1
+                        yield {
+                            "type": "log",
+                            "message": (
+                                f"[-] JS Analysis: {js_url} returned an HTML document "
+                                "(WAF/captcha or error page), not JavaScript; skipping "
+                                "so it is not stored as a JS file or fed to secret scanning."
+                            ),
+                        }
                         continue
                     if size_capped:
                         yield {
@@ -743,6 +770,7 @@ class JsAnalysisProvider(BaseProvider):
             "sourcemap_recovered_files": recovered_file_count,
             "sourcemap_file_list_path": sourcemap_file_list_path,
             "files_hashed": len(downloaded),
+            "blocked_html_files": blocked_html_files,
             "extraction_source": extraction_source or "none",
             "duration_seconds": duration,
         }
@@ -757,6 +785,7 @@ class JsAnalysisProvider(BaseProvider):
             "type": "log",
             "message": (
                 f"[√] JS Analysis complete: {len(downloaded)} file(s) hashed, "
+                f"{blocked_html_files} HTML/WAF response(s) skipped, "
                 f"{len(deduped_endpoints)} endpoint(s), {len(fetched_sourcemaps)} source map(s)."
             ),
         }

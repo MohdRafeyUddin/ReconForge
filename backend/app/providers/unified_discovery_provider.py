@@ -1964,29 +1964,6 @@ class UnifiedDiscoveryProvider(BaseProvider):
         for ev in scope_ev_js:
             yield ev
 
-        promoted_set = set(promoted_js_urls)
-        promoted_js_emitted = 0
-        for js_url in all_js_files:
-            if js_url in promoted_set:
-                yield {
-                    "type": "js_event",
-                    "data": {
-                        "url": js_url,
-                        "host": (urlparse(js_url).hostname or ""),
-                        "source": "historical",
-                        "kind": "js",
-                    },
-                }
-                promoted_js_emitted += 1
-        if promoted_js_emitted:
-            yield {
-                "type": "log",
-                "message": (
-                    f"[+] Added {promoted_js_emitted} archived JS URL(s) to the "
-                    "JS Files inventory."
-                ),
-            }
-
         js_analysis_executed = bool(all_js_files) and bool(
             (phase8_cfg.get("js_analysis") or {}).get("enabled", True)
         )
