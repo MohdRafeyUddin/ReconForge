@@ -25,27 +25,6 @@ export function screenshotUrlKey(value?: string): string {
   return normalizeScreenshotUrl(value).replace(/^https?:\/\//, "");
 }
 
-export function findScreenshotForUrl(
-  items: ScreenshotItem[],
-  url: string
-): ScreenshotItem | null {
-  const raw = String(url || "").trim();
-  if (!raw) return null;
-  const candidates = [raw];
-  if (!/^https?:\/\//i.test(raw)) {
-    candidates.push(`https://${raw}`, `http://${raw}`);
-  }
-  const wanted = new Set(candidates.map(screenshotUrlKey).filter(Boolean));
-  if (wanted.size === 0) return null;
-  // Exact URL match only (scheme-insensitive). If this URL was not captured,
-  // no screenshot is shown for the row.
-  return (
-    (items || []).find(
-      (item) => Boolean(item.url) && wanted.has(screenshotUrlKey(item.url))
-    ) || null
-  );
-}
-
 export const SCREENSHOT_OPEN_EVENT = "reconforge:open-screenshot";
 
 export function openScreenshotLightbox(shot: ScreenshotItem): void {
@@ -58,32 +37,6 @@ export function openScreenshotLightbox(shot: ScreenshotItem): void {
     // ignore
   }
 }
-
-export const InlineScreenshot: React.FC<{
-  shot?: ScreenshotItem | null;
-  className?: string;
-}> = ({ shot, className = "" }) => {
-  if (!shot?.image_url) return null;
-  return (
-    <button
-      type="button"
-      onClick={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        openScreenshotLightbox(shot);
-      }}
-      className={`block w-40 shrink-0 cursor-zoom-in ${className}`}
-      title={shot.url || shot.host || "Screenshot"}
-    >
-      <img
-        src={`${origin}${shot.image_url}`}
-        alt={shot.url || shot.host || "Screenshot"}
-        className="w-40 h-24 object-cover rounded border border-dark-border bg-black/30"
-        loading="lazy"
-      />
-    </button>
-  );
-};
 
 /**
  * Single in-page lightbox host. Clicking any inline/gallery screenshot stores
