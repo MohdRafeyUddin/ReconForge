@@ -23,9 +23,10 @@ import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
 import {
   ScreenshotCapturePanel,
-  InlineScreenshot,
-  findScreenshotForUrl,
-  type ScreenshotItem,
+  CapturedScreenshotGallery,
+  useInlineScreenshots,
+  screenshotsForUrls,
+  excludeCapturedUrls,
 } from "../Common/ScreenshotCapturePanel";
 
 const getRootDomain = (domain: string): string => {
@@ -112,7 +113,7 @@ export const AssetTable: React.FC<AssetTableProps> = ({
   onRefresh,
 }) => {
   const { getMark, setMark } = useRowMarks(projectId);
-  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
+  const { items: inlineShots, addCaptured: handleCapturedShots } = useInlineScreenshots(projectId);
   const [activeInventoryTab, setActiveInventoryTab] = useState<InventoryTab>(initialTab || "assets");
   const [search, setSearch] = useState("");
   const [historicalSearch, setHistoricalSearch] = useState("");
@@ -123,7 +124,6 @@ export const AssetTable: React.FC<AssetTableProps> = ({
   const [assetPage, setAssetPage] = useState(1);
   const [assetPageSize, setAssetPageSize] = useState(20);
   const [expandedBodies, setExpandedBodies] = useState<Record<string, { loading: boolean; error: string | null; content: string | null }>>({});
-  const [screenshotModal, setScreenshotModal] = useState<{ src: string; title: string; url: string } | null>(null);
   const [screenshotsRefreshNonce, setScreenshotsRefreshNonce] = useState(0);
   const [activeTabs, setActiveTabs] = useState<Record<string, string>>({});
   const [showExportDropdown, setShowExportDropdown] = useState(false);
@@ -401,30 +401,6 @@ export const AssetTable: React.FC<AssetTableProps> = ({
     return filteredAssets.filter((a) => getExactMatchFields(a, search).length > 0).length;
   }, [filteredAssets, search]);
 
-  const screenshotByHost = React.useMemo(() => {
-    const origin = API_BASE_URL.replace(/\/api\/v1\/?$/, "");
-    const map: Record<string, { src: string; title: string; url: string; timestamp: string }> = {};
-    for (const a of assets) {
-      const meta = a.metadata || {};
-      const hasScreenshotData = a.type === "screenshot"
-        || Boolean(meta.filename && meta.run_id && meta.screenshot_path);
-      if (!hasScreenshotData) continue;
-      const host = String(meta.host || a.domain || "").toLowerCase();
-      const filename = meta.filename || String(meta.screenshot_path || "").split("/").pop();
-      const runId = meta.run_id;
-      if (!projectId || !host || !filename || !runId) continue;
-      const ts = String(meta.timestamp || a.updated_at || a.created_at || "");
-      if (map[host] && map[host].timestamp >= ts) continue;
-      map[host] = {
-        src: `${origin}/api/v1/assets/project/${projectId}/screenshots/${runId}/${filename}`,
-        title: meta.title || `Screenshot of ${host}`,
-        url: meta.url || a.domain || host,
-        timestamp: ts,
-      };
-    }
-    return map;
-  }, [assets, projectId]);
-
   const assetTotalPages = Math.max(1, Math.ceil(filteredAssets.length / assetPageSize));
   const assetSafePage = Math.min(assetPage, assetTotalPages);
   const pagedAssets = React.useMemo(
@@ -577,6 +553,22 @@ export const AssetTable: React.FC<AssetTableProps> = ({
     });
   }, [historicalUrls, historicalSearch]);
 
+  // Captured links move to the inline gallery and are removed from the lists.
+  const uncapturedHistoricalUrls = React.useMemo(
+    () =>
+      excludeCapturedUrls(
+        filteredHistoricalUrls,
+        (u) => u.url,
+        inlineShots
+      ),
+    [filteredHistoricalUrls, inlineShots]
+  );
+
+  const historicalTabShots = React.useMemo(
+    () => screenshotsForUrls(inlineShots, historicalUrls.map((u) => u.url)),
+    [inlineShots, historicalUrls]
+  );
+
   const filteredJavascriptFiles = React.useMemo(() => {
     const q = jsSearch.toLowerCase().trim();
     if (!q) return javascriptFiles;
@@ -648,8 +640,42 @@ export const AssetTable: React.FC<AssetTableProps> = ({
     }));
   }, [assets]);
 
-  const historicalPager = usePagination(filteredHistoricalUrls, 20, historicalSearch);
-  const jsPager = usePagination(filteredJavascriptFiles, 20, jsSearch);
+  const uncapturedJavascriptFiles = React.useMemo(
+    () => excludeCapturedUrls(filteredJavascriptFiles, (j) => j.url, inlineShots),
+    [filteredJavascriptFiles, inlineShots]
+  );
+
+  const jsTabShots = React.useMemo(
+    () => screenshotsForUrls(inlineShots, javascriptFiles.map((j) => j.url)),
+    [inlineShots, javascriptFiles]
+  );
+
+  const reconTabShots = React.useMemo(
+    () => screenshotsForUrls(inlineShots, reconInfoRecords.map((r) => r.matched_url)),
+    [inlineShots, reconInfoRecords]
+  );
+
+  const secretTabShots = React.useMemo(
+    () => screenshotsForUrls(inlineShots, secretRecords.map((r) => r.url)),
+    [inlineShots, secretRecords]
+  );
+
+  const assetTabShots = React.useMemo(
+    () =>
+      screenshotsForUrls(
+        inlineShots,
+        assets.map((a) =>
+          a.metadata?.url ||
+          (String(a.domain || "").startsWith("http")
+            ? a.domain
+            : a.domain ? `https://${a.domain}` : "")
+        )
+      ),
+    [inlineShots, assets]
+  );
+
+  const historicalPager = usePagination(uncapturedHistoricalUrls, 20, historicalSearch);
+  const jsPager = usePagination(uncapturedJavascriptFiles, 20, jsSearch);
   const secretPager = usePagination(secretRecords, 20);
   const reconPager = usePagination(reconInfoRecords, 20);
 
@@ -784,12 +810,16 @@ export const AssetTable: React.FC<AssetTableProps> = ({
             <h3 className="text-xs font-mono uppercase tracking-wider text-cyber-accent">Reconnaissance Context</h3>
             <span className="text-[10px] font-mono text-slate-500">{reconInfoRecords.length} info-level Nuclei match(es) — not scored as vulnerabilities</span>
           </div>
-          <div className="mb-3">
+          <div className="mb-3 space-y-3">
             <ScreenshotCapturePanel
               projectId={projectId}
               urls={reconInfoRecords.map((r) => r.matched_url).filter(Boolean)}
               title="Screenshot recon URLs"
-              onCaptured={setInlineShots}
+              onCaptured={handleCapturedShots}
+            />
+            <CapturedScreenshotGallery
+              items={reconTabShots}
+              title="Captured recon-URL screenshots"
             />
           </div>
           <div className="overflow-x-auto">
@@ -812,10 +842,6 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                   <tr key={`${rec.template_id}-${idx}`} className={`border-b border-dark-border/50 hover:bg-dark-hover/30 font-mono text-[11px] ${rowMarkClass(mark)}`}>
                     <td className="p-3 text-slate-300">{rec.template_name || rec.template_id}</td>
                     <td className="p-3 break-all">
-                      <InlineScreenshot
-                        shot={findScreenshotForUrl(inlineShots, rec.matched_url)}
-                        className="mb-1"
-                      />
                       {rec.matched_url ? (
                         <a href={rec.matched_url} target="_blank" rel="noopener noreferrer" className="text-cyber-accent hover:underline">{rec.matched_url}</a>
                       ) : "-"}
@@ -856,12 +882,16 @@ export const AssetTable: React.FC<AssetTableProps> = ({
               {secretRecords.length} masked candidate(s). Raw secret values are never stored, logged or exported.
             </span>
           </div>
-          <div className="mb-3">
+          <div className="mb-3 space-y-3">
             <ScreenshotCapturePanel
               projectId={projectId}
               urls={secretRecords.map((r) => r.url).filter(Boolean)}
               title="Screenshot secret source URLs"
-              onCaptured={setInlineShots}
+              onCaptured={handleCapturedShots}
+            />
+            <CapturedScreenshotGallery
+              items={secretTabShots}
+              title="Captured secret-source screenshots"
             />
           </div>
           <div className="overflow-x-auto">
@@ -905,10 +935,6 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                     </td>
                     <td className="p-3 text-slate-400">{rec.scanner}</td>
                     <td className="p-3">
-                      <InlineScreenshot
-                        shot={findScreenshotForUrl(inlineShots, rec.url)}
-                        className="mb-1"
-                      />
                       {rec.sourceAsset ? (
                         <button
                           onClick={() => handleOpenResponseBody(rec.sourceAsset as Asset, rec.line)}
@@ -962,18 +988,22 @@ export const AssetTable: React.FC<AssetTableProps> = ({
       {/* Historical URLs Tab */}
       {activeInventoryTab === "historical_urls" && (
         <div className="bg-dark-card border border-dark-border rounded-xl glass p-4">
-          <div className="mb-3">
+          <div className="mb-3 space-y-3">
             <ScreenshotCapturePanel
               projectId={projectId}
-              urls={filteredHistoricalUrls.map((r) => r.url)}
+              urls={uncapturedHistoricalUrls.map((r) => r.url)}
               title="Screenshot historical URLs"
-              onCaptured={setInlineShots}
+              onCaptured={handleCapturedShots}
+            />
+            <CapturedScreenshotGallery
+              items={historicalTabShots}
+              title="Captured historical-URL screenshots"
             />
           </div>
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4 border-b border-dark-border pb-3">
             <div>
               <h3 className="text-xs font-mono uppercase tracking-wider text-cyber-accent">Historical URL Inventory</h3>
-              <span className="text-[10px] font-mono text-slate-500">{filteredHistoricalUrls.length} / {historicalUrls.length} total entries</span>
+              <span className="text-[10px] font-mono text-slate-500">{uncapturedHistoricalUrls.length} uncaptured / {historicalUrls.length} total entries</span>
             </div>
             <div className="relative w-full sm:w-72">
               <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-500">
@@ -999,10 +1029,14 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {filteredHistoricalUrls.length === 0 ? (
+                {uncapturedHistoricalUrls.length === 0 ? (
                   <tr>
                     <td colSpan={4} className="p-6 text-center text-slate-500 uppercase tracking-widest font-mono text-[10px]">
-                      {historicalUrls.length === 0 ? "No historical URLs discovered yet." : "No historical URLs match your search."}
+                      {historicalUrls.length === 0
+                        ? "No historical URLs discovered yet."
+                        : filteredHistoricalUrls.length > 0
+                          ? "All matching URLs have screenshots — they were moved to the inline screenshots gallery above."
+                          : "No historical URLs match your search."}
                     </td>
                   </tr>
                 ) : (
@@ -1018,10 +1052,6 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                     return (
                       <tr key={idx} className={`border-b border-dark-border/50 hover:bg-dark-hover/30 transition-colors font-mono text-[11px] ${rowMarkClass(mark)}`}>
                         <td className="p-3 break-all select-all text-slate-300">
-                          <InlineScreenshot
-                            shot={findScreenshotForUrl(inlineShots, urlObj.url)}
-                            className="mb-1"
-                          />
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <a href={urlObj.url} target="_blank" rel="noopener noreferrer" className="text-cyber-accent hover:underline">
                               <HighlightText text={urlObj.url} highlight={historicalSearch} />
@@ -1084,18 +1114,22 @@ export const AssetTable: React.FC<AssetTableProps> = ({
       {/* JavaScript Files Tab */}
       {activeInventoryTab === "js_files" && (
         <div className="bg-dark-card border border-dark-border rounded-xl glass p-4">
-          <div className="mb-3">
+          <div className="mb-3 space-y-3">
             <ScreenshotCapturePanel
               projectId={projectId}
-              urls={filteredJavascriptFiles.map((r) => r.url)}
+              urls={uncapturedJavascriptFiles.map((r) => r.url)}
               title="Screenshot JS URLs"
-              onCaptured={setInlineShots}
+              onCaptured={handleCapturedShots}
+            />
+            <CapturedScreenshotGallery
+              items={jsTabShots}
+              title="Captured JS-file screenshots"
             />
           </div>
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4 border-b border-dark-border pb-3">
             <div>
               <h3 className="text-xs font-mono uppercase tracking-wider text-cyber-accent">JavaScript File Inventory</h3>
-              <span className="text-[10px] font-mono text-slate-500">{filteredJavascriptFiles.length} / {javascriptFiles.length} total files</span>
+              <span className="text-[10px] font-mono text-slate-500">{uncapturedJavascriptFiles.length} uncaptured / {javascriptFiles.length} total files</span>
             </div>
             <div className="relative w-full sm:w-72">
               <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-500">
@@ -1120,10 +1154,14 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {filteredJavascriptFiles.length === 0 ? (
+                {uncapturedJavascriptFiles.length === 0 ? (
                   <tr>
                     <td colSpan={3} className="p-6 text-center text-slate-500 uppercase tracking-widest font-mono text-[10px]">
-                      {javascriptFiles.length === 0 ? "No JavaScript files discovered yet." : "No JavaScript files match your search."}
+                      {javascriptFiles.length === 0
+                        ? "No JavaScript files discovered yet."
+                        : filteredJavascriptFiles.length > 0
+                          ? "All matching files have screenshots — they were moved to the inline screenshots gallery above."
+                          : "No JavaScript files match your search."}
                     </td>
                   </tr>
                 ) : (
@@ -1139,10 +1177,6 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                     return (
                       <tr key={idx} className={`border-b border-dark-border/50 hover:bg-dark-hover/30 transition-colors font-mono text-[11px] ${rowMarkClass(mark)}`}>
                         <td className="p-3 break-all select-all text-slate-300">
-                          <InlineScreenshot
-                            shot={findScreenshotForUrl(inlineShots, jsObj.url)}
-                            className="mb-1"
-                          />
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <a href={jsObj.url} target="_blank" rel="noopener noreferrer" className="text-cyber-accent hover:underline">
                               <HighlightText text={jsObj.url} highlight={jsSearch} />
@@ -1193,7 +1227,7 @@ export const AssetTable: React.FC<AssetTableProps> = ({
       {/* Existing Assets Tab */}
       {activeInventoryTab === "assets" && (
     <div className="bg-dark-card border border-dark-border rounded-xl glass overflow-hidden">
-      <div className="p-4 pb-0">
+      <div className="p-4 pb-0 space-y-3">
         <ScreenshotCapturePanel
           projectId={projectId}
           urls={filteredAssets
@@ -1205,7 +1239,11 @@ export const AssetTable: React.FC<AssetTableProps> = ({
             )
             .filter(Boolean)}
           title="Screenshot assets"
-          onCaptured={setInlineShots}
+          onCaptured={handleCapturedShots}
+        />
+        <CapturedScreenshotGallery
+          items={assetTabShots}
+          title="Captured asset screenshots"
         />
       </div>
       {/* Filtering Toolbar */}
@@ -1343,16 +1381,6 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                         </button>
                       </td>
                       <td className="p-4 font-bold text-slate-200">
-                        <InlineScreenshot
-                          shot={findScreenshotForUrl(
-                            inlineShots,
-                            asset.metadata?.url ||
-                              (String(asset.domain || "").startsWith("http")
-                                ? asset.domain
-                                : asset.domain ? `https://${asset.domain}` : "")
-                          )}
-                          className="mb-1"
-                        />
                         <div className="flex flex-col gap-1.5">
                           <div className="flex items-center space-x-2 flex-wrap">
                             <a
@@ -1429,23 +1457,6 @@ export const AssetTable: React.FC<AssetTableProps> = ({
                               </span>
                             )}
                           </div>
-                          {screenshotByHost[(asset.domain || "").toLowerCase()] && (
-                            <button
-                              onClick={() => {
-                                const shot = screenshotByHost[(asset.domain || "").toLowerCase()];
-                                setScreenshotModal({ src: shot.src, title: shot.title, url: shot.url });
-                              }}
-                              className="mt-1.5 block rounded border border-dark-border overflow-hidden hover:border-cyber-accent/60 transition-colors cursor-zoom-in"
-                              title="Open screenshot"
-                            >
-                              <img
-                                src={screenshotByHost[(asset.domain || "").toLowerCase()].src}
-                                alt={`Screenshot of ${asset.domain}`}
-                                className="w-28 h-16 object-cover"
-                                loading="lazy"
-                              />
-                            </button>
-                          )}
                         </div>
                       </td>
                       <td className="p-4">
@@ -2084,53 +2095,6 @@ export const AssetTable: React.FC<AssetTableProps> = ({
         itemLabel="asset(s)"
       />
     </div>
-      )}
-
-      {/* Screenshot Modal */}
-      {screenshotModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4"
-          onClick={() => setScreenshotModal(null)}
-        >
-          <div className="max-w-6xl w-full max-h-full flex flex-col" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between gap-3 p-2 bg-dark-card border border-dark-border rounded-t-lg">
-              <div className="min-w-0">
-                <div className="text-xs font-mono text-slate-200 break-all select-all">{screenshotModal.title}</div>
-                {screenshotModal.url && (
-                  <a
-                    href={screenshotModal.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[10px] font-mono text-cyber-accent hover:underline break-all"
-                    title="Open captured page"
-                  >
-                    {screenshotModal.url} ↗
-                  </a>
-                )}
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <a
-                  href={screenshotModal.src}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-2 py-1 rounded border border-dark-border bg-dark-input text-slate-300 hover:text-white text-[10px] font-mono"
-                  title="Open screenshot image"
-                >
-                  Open image
-                </a>
-                <button
-                  onClick={() => setScreenshotModal(null)}
-                  className="p-1.5 rounded border border-dark-border bg-dark-input text-slate-300 hover:text-white cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-            <div className="bg-black/40 border border-t-0 border-dark-border rounded-b-lg overflow-auto flex justify-center">
-              <img src={screenshotModal.src} alt={screenshotModal.title} className="max-h-[80vh] w-auto object-contain" />
-            </div>
-          </div>
-        </div>
       )}
 
       {/* Response Body Modal */}

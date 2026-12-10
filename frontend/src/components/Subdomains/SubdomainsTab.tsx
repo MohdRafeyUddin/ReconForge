@@ -5,9 +5,9 @@ import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
 import {
   ScreenshotCapturePanel,
-  InlineScreenshot,
-  findScreenshotForUrl,
-  type ScreenshotItem,
+  CapturedScreenshotGallery,
+  useInlineScreenshots,
+  screenshotsForUrls,
 } from "../Common/ScreenshotCapturePanel";
 
 interface SubdomainAsset {
@@ -50,7 +50,16 @@ type SortKey = "domain" | "first_seen" | "last_seen";
 
 export const SubdomainsTab: React.FC<SubdomainsTabProps> = ({ subdomains, projectId }) => {
   const { getMark, setMark } = useRowMarks(projectId);
-  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
+  const { items: inlineShots, addCaptured: handleCapturedShots } = useInlineScreenshots(projectId);
+
+  const tabShots = useMemo(
+    () =>
+      screenshotsForUrls(
+        inlineShots,
+        subdomains.map((s) => s.metadata?.url || `https://${s.domain}`)
+      ),
+    [inlineShots, subdomains]
+  );
   const [search, setSearch] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("domain");
   const [sortAsc, setSortAsc] = useState(true);
@@ -179,12 +188,16 @@ export const SubdomainsTab: React.FC<SubdomainsTabProps> = ({ subdomains, projec
         </div>
       </div>
 
-      <div className="px-4 pb-3">
+      <div className="px-4 pb-3 space-y-3">
         <ScreenshotCapturePanel
           projectId={projectId}
           urls={sorted.map((s) => s.metadata?.url || `https://${s.domain}`)}
           title="Screenshot subdomains"
-          onCaptured={setInlineShots}
+          onCaptured={handleCapturedShots}
+        />
+        <CapturedScreenshotGallery
+          items={tabShots}
+          title="Captured subdomain screenshots"
         />
       </div>
 
@@ -238,10 +251,6 @@ export const SubdomainsTab: React.FC<SubdomainsTabProps> = ({ subdomains, projec
                     className={`border-b border-dark-border hover:bg-dark-hover/30 transition-colors duration-150 ${rowMarkClass(mark)}`}
                   >
                     <td className="p-4 font-bold text-slate-200 font-mono">
-                      <InlineScreenshot
-                        shot={findScreenshotForUrl(inlineShots, asset.metadata?.url || `https://${asset.domain}`)}
-                        className="mb-1"
-                      />
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <a
                           href={

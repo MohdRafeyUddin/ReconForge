@@ -6,9 +6,9 @@ import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
 import {
   ScreenshotCapturePanel,
-  InlineScreenshot,
-  findScreenshotForUrl,
-  type ScreenshotItem,
+  CapturedScreenshotGallery,
+  useInlineScreenshots,
+  screenshotsForUrls,
 } from "../Common/ScreenshotCapturePanel";
 
 export interface DnsRecord {
@@ -43,12 +43,21 @@ export const DnsTab: React.FC<DnsTabProps> = ({
   projectId,
 }) => {
   const { getMark, setMark } = useRowMarks(projectId);
-  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
+  const { items: inlineShots, addCaptured: handleCapturedShots } = useInlineScreenshots(projectId);
   const [search, setSearch] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("subdomain");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [showExport, setShowExport] = useState(false);
   const [reachability, setReachability] = useState<"live" | "resolved" | "all">("live");
+
+  const tabShots = useMemo(
+    () =>
+      screenshotsForUrls(
+        inlineShots,
+        records.map((r) => r.url || `https://${r.subdomain}`)
+      ),
+    [inlineShots, records]
+  );
 
   const visibleRecords = useMemo(() => {
     if (reachability === "all") return records;
@@ -206,12 +215,16 @@ export const DnsTab: React.FC<DnsTabProps> = ({
         </div>
       </div>
 
-      <div className="px-4 pb-3">
+      <div className="px-4 pb-3 space-y-3">
         <ScreenshotCapturePanel
           projectId={projectId}
           urls={sorted.map((r) => r.url || `https://${r.subdomain}`)}
           title="Screenshot DNS records"
-          onCaptured={setInlineShots}
+          onCaptured={handleCapturedShots}
+        />
+        <CapturedScreenshotGallery
+          items={tabShots}
+          title="Captured DNS screenshots"
         />
       </div>
 
@@ -272,10 +285,6 @@ export const DnsTab: React.FC<DnsTabProps> = ({
                     className={`border-b border-dark-border hover:bg-dark-hover/30 transition-colors ${rowMarkClass(mark)}`}
                   >
                     <td className="p-4 font-bold text-slate-200 font-mono">
-                      <InlineScreenshot
-                        shot={findScreenshotForUrl(inlineShots, r.url || `https://${r.subdomain}`)}
-                        className="mb-1"
-                      />
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <a
                           href={r.url && /^https?:\/\//i.test(r.url) ? r.url : `https://${r.subdomain}`}

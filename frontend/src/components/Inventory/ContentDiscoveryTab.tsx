@@ -8,9 +8,10 @@ import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
 import {
   ScreenshotCapturePanel,
-  InlineScreenshot,
-  findScreenshotForUrl,
-  type ScreenshotItem,
+  CapturedScreenshotGallery,
+  useInlineScreenshots,
+  screenshotsForUrls,
+  excludeCapturedUrls,
 } from "../Common/ScreenshotCapturePanel";
 
 export interface ContentPathRecord {
@@ -58,7 +59,7 @@ export const ContentDiscoveryTab: React.FC<ContentDiscoveryTabProps> = ({
   latestScanTime,
 }) => {
   const { getMark, setMark } = useRowMarks(projectId);
-  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
+  const { items: inlineShots, addCaptured: handleCapturedShots } = useInlineScreenshots(projectId);
   const [search, setSearch] = useState("");
   const [selectedHost, setSelectedHost] = useState<string>("all");
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
@@ -179,9 +180,19 @@ export const ContentDiscoveryTab: React.FC<ContentDiscoveryTabProps> = ({
     });
   }, [sourceRecords, search, selectedHost, selectedStatus, sortBy, sortOrder]);
 
+  // Screenshotted paths move to the inline gallery above, not the URL list.
+  const uncaptured = useMemo(
+    () => excludeCapturedUrls(filtered, (r) => r.value, inlineShots),
+    [filtered, inlineShots]
+  );
+  const tabShots = useMemo(
+    () => screenshotsForUrls(inlineShots, sourceRecords.map((r) => r.value)),
+    [inlineShots, sourceRecords]
+  );
+
   const { page, setPage, pageSize, setPageSize, pageItems, total } =
     usePagination(
-      filtered,
+      uncaptured,
       20,
       `${search}|${selectedHost}|${selectedStatus}|${sortBy}|${sortOrder}`
     );
@@ -323,12 +334,16 @@ export const ContentDiscoveryTab: React.FC<ContentDiscoveryTabProps> = ({
       </div>
 
       {/* Table Area */}
-      <div className="px-4 pb-3">
+      <div className="px-4 pb-3 space-y-3">
         <ScreenshotCapturePanel
           projectId={projectId}
-          urls={filtered.map((r) => r.value)}
+          urls={uncaptured.map((r) => r.value)}
           title="Screenshot content paths"
-          onCaptured={setInlineShots}
+          onCaptured={handleCapturedShots}
+        />
+        <CapturedScreenshotGallery
+          items={tabShots}
+          title="Captured content-path screenshots"
         />
       </div>
 
@@ -346,12 +361,14 @@ export const ContentDiscoveryTab: React.FC<ContentDiscoveryTabProps> = ({
             </tr>
           </thead>
           <tbody>
-            {filtered.length === 0 ? (
+            {uncaptured.length === 0 ? (
               <tr>
                 <td colSpan={7} className="p-8 text-center text-slate-500 uppercase tracking-widest font-mono">
                   {sourceRecords.length === 0
                     ? "No content paths discovered yet — run a scan with FFUF / Feroxbuster enabled"
-                    : "No content paths match search/filters"}
+                    : filtered.length > 0
+                      ? "All matching paths have screenshots — they were moved to the inline screenshots gallery above"
+                      : "No content paths match search/filters"}
                 </td>
               </tr>
             ) : (
@@ -374,10 +391,6 @@ export const ContentDiscoveryTab: React.FC<ContentDiscoveryTabProps> = ({
                   >
                     {/* URL: Copyable, plain text, no auto-open / auto-fetch */}
                     <td className="p-3.5 text-slate-200 break-all max-w-sm">
-                      <InlineScreenshot
-                        shot={findScreenshotForUrl(inlineShots, r.value)}
-                        className="mb-1"
-                      />
                       <div className="flex items-start gap-2">
                         <button
                           onClick={() => handleCopy(r.value)}

@@ -597,8 +597,14 @@ async def get_project_screenshots(
     project_id: str,
     job_id: Optional[str] = Query(None),
     limit: int = Query(500, ge=1, le=2000),
+    all_runs: bool = Query(False),
 ):
-    """Lists per-run screenshot assets and available runs for the selector."""
+    """Lists per-run screenshot assets and available runs for the selector.
+
+    With `all_runs=true`, returns the latest screenshot per URL across every
+    run (used by inline tab thumbnails so older captures never disappear when
+    a new screenshot run adds more URLs).
+    """
     db = get_database()
     if db is None:
         raise HTTPException(status_code=500, detail="Database unavailable")
@@ -641,7 +647,7 @@ async def get_project_screenshots(
 
     selected = job_id if job_id and any(r["job_id"] == job_id for r in runs) else (runs[0]["job_id"] if runs else None)
     previous_hashes: Dict[str, str] = {}
-    if selected:
+    if selected and not all_runs:
         selected_index = next((i for i, r in enumerate(runs) if r["job_id"] == selected), -1)
         if selected_index >= 0 and selected_index + 1 < len(runs):
             prev_job = runs[selected_index + 1]["job_id"]
@@ -657,7 +663,63 @@ async def get_project_screenshots(
                     previous_hashes[purl] = pmeta.get("page_hash") or pmeta.get("screenshot_hash") or ""
 
     items: List[Dict[str, Any]] = []
-    if selected:
+    if all_runs:
+        # Latest capture per URL across all runs. Keys mirror the frontend's
+        # scheme/trailing-slash-insensitive screenshotUrlKey().
+        latest_by_key: Dict[str, Dict[str, Any]] = {}
+        # to_list() works for both Motor and the in-memory MockCursor.
+        all_docs = await db.run_assets.find({
+            "project_id": project_id,
+            "type": "screenshot",
+        }).to_list(length=None)
+        for doc in all_docs:
+            meta = doc.get("metadata") or {}
+            shot_url = str(meta.get("url") or doc.get("value") or "").strip()
+            filename = str(
+                meta.get("filename")
+                or os.path.basename(str(meta.get("screenshot_path") or ""))
+            )
+            doc_job = str(doc.get("job_id") or "")
+            if not shot_url or not filename or not doc_job:
+                continue
+            key = shot_url.lower().rstrip("/")
+            for prefix in ("https://", "http://"):
+                if key.startswith(prefix):
+                    key = key[len(prefix):]
+                    break
+            recorded = doc.get("recorded_at") or meta.get("last_seen") or meta.get("first_seen")
+            rank = recorded.isoformat() if isinstance(recorded, datetime) else str(recorded or "")
+            previous = latest_by_key.get(key)
+            if previous is not None and rank < previous["_rank"]:
+                continue
+            first_seen = meta.get("first_seen") or recorded
+            last_seen = meta.get("last_seen") or recorded
+            latest_by_key[key] = {
+                "job_id": doc_job,
+                "url": shot_url,
+                "host": meta.get("host") or doc.get("domain") or "",
+                "title": meta.get("title") or "",
+                "filename": filename,
+                "path": str(meta.get("screenshot_path") or ""),
+                "size": meta.get("size", 0),
+                "page_hash": meta.get("page_hash") or meta.get("screenshot_hash") or "",
+                "previous_page_hash": "",
+                "changed": False,
+                "first_seen": first_seen.isoformat() if isinstance(first_seen, datetime) else first_seen,
+                "last_seen": last_seen.isoformat() if isinstance(last_seen, datetime) else last_seen,
+                "image_url": (
+                    f"/api/v1/assets/project/{project_id}/screenshots/{doc_job}/{filename}"
+                ),
+                "_rank": rank,
+            }
+        items = sorted(
+            latest_by_key.values(),
+            key=lambda item: str(item.get("_rank") or ""),
+            reverse=True,
+        )[:limit]
+        for item in items:
+            item.pop("_rank", None)
+    elif selected:
         cursor = db.run_assets.find({
             "project_id": project_id,
             "job_id": selected,

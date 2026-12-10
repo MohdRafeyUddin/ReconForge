@@ -7,11 +7,10 @@ import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
 import {
   ScreenshotCapturePanel,
-  InlineScreenshot,
-  findScreenshotForUrl,
-  useProjectScreenshots,
+  useInlineScreenshots,
+  screenshotsForUrls,
+  excludeCapturedUrls,
   CapturedScreenshotGallery,
-  type ScreenshotItem,
 } from "../Common/ScreenshotCapturePanel";
 
 export interface NormalizedUrlRecord {
@@ -47,8 +46,7 @@ const download = (content: string, filename: string) => {
 
 export const NormalizedUrlTab: React.FC<NormalizedUrlTabProps> = ({ records, projectId, projectName = "project" }) => {
   const { getMark, setMark } = useRowMarks(projectId);
-  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
-  const { items: projectShots } = useProjectScreenshots(projectId);
+  const { items: inlineShots, addCaptured: handleCapturedShots } = useInlineScreenshots(projectId);
   const [search, setSearch] = useState("");
   const [showExport, setShowExport] = useState(false);
 
@@ -64,8 +62,19 @@ export const NormalizedUrlTab: React.FC<NormalizedUrlTabProps> = ({ records, pro
     );
   }, [records, search]);
 
+  // Captured links move out of the list and into the inline screenshots
+  // gallery above, so each URL is only shown once.
+  const uncaptured = useMemo(
+    () => excludeCapturedUrls(filtered, (r) => r.normalized_url, inlineShots),
+    [filtered, inlineShots]
+  );
+  const tabShots = useMemo(
+    () => screenshotsForUrls(inlineShots, records.map((r) => r.normalized_url)),
+    [inlineShots, records]
+  );
+
   const { page, setPage, pageSize, setPageSize, pageItems, total } =
-    usePagination(filtered, 20, search);
+    usePagination(uncaptured, 20, search);
 
   return (
     <div className="bg-dark-card border border-dark-border rounded-xl glass overflow-hidden">
@@ -104,12 +113,12 @@ export const NormalizedUrlTab: React.FC<NormalizedUrlTabProps> = ({ records, pro
       <div className="px-4 pb-3 space-y-3">
         <ScreenshotCapturePanel
           projectId={projectId}
-          urls={filtered.map((r) => r.normalized_url)}
+          urls={uncaptured.map((r) => r.normalized_url)}
           title="Screenshot normalized URLs"
-          onCaptured={setInlineShots}
+          onCaptured={handleCapturedShots}
         />
         <CapturedScreenshotGallery
-          items={inlineShots.length > 0 ? inlineShots : projectShots}
+          items={tabShots}
           title="Captured normalized-URL screenshots"
         />
       </div>
@@ -125,9 +134,13 @@ export const NormalizedUrlTab: React.FC<NormalizedUrlTabProps> = ({ records, pro
             </tr>
           </thead>
           <tbody>
-            {filtered.length === 0 ? (
+            {uncaptured.length === 0 ? (
               <tr><td colSpan={4} className="p-8 text-center text-slate-500 uppercase tracking-widest font-mono">
-                {records.length === 0 ? "No normalized URLs yet — run a scan with Uro enabled" : "No results match search"}
+                {records.length === 0
+                  ? "No normalized URLs yet — run a scan with Uro enabled"
+                  : filtered.length > 0
+                    ? "All matching URLs have screenshots — they were moved to the inline screenshots gallery above"
+                    : "No results match search"}
               </td></tr>
             ) : pageItems.map((r, idx) => {
               const exactMatch = Boolean(
@@ -146,13 +159,6 @@ export const NormalizedUrlTab: React.FC<NormalizedUrlTabProps> = ({ records, pro
                     </a>
                   </td>
                   <td className="p-4 font-mono text-cyber-accent break-all max-w-xs">
-                    <InlineScreenshot
-                      shot={
-                        findScreenshotForUrl(inlineShots, r.normalized_url) ||
-                        findScreenshotForUrl(projectShots, r.normalized_url)
-                      }
-                      className="mb-1"
-                    />
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <a href={r.normalized_url} target="_blank" rel="noopener noreferrer" className="hover:underline transition-colors">
                         <HighlightText text={r.normalized_url} highlight={search} />

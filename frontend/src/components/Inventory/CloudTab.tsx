@@ -7,9 +7,10 @@ import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
 import {
   ScreenshotCapturePanel,
-  InlineScreenshot,
-  findScreenshotForUrl,
-  type ScreenshotItem,
+  CapturedScreenshotGallery,
+  useInlineScreenshots,
+  screenshotsForUrls,
+  excludeCapturedUrls,
 } from "../Common/ScreenshotCapturePanel";
 
 interface CloudAsset {
@@ -27,7 +28,7 @@ interface CloudTabProps {
 
 export const CloudTab: React.FC<CloudTabProps> = ({ projectId }) => {
   const { getMark, setMark } = useRowMarks(projectId);
-  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
+  const { items: inlineShots, addCaptured: handleCapturedShots } = useInlineScreenshots(projectId);
   const [items, setItems] = useState<CloudAsset[]>([]);
   const [providers, setProviders] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -83,7 +84,16 @@ export const CloudTab: React.FC<CloudTabProps> = ({ projectId }) => {
     [items]
   );
 
-  const pager = usePagination(rows, 20);
+  const uncaptured = useMemo(
+    () => excludeCapturedUrls(rows, (row) => row.url, inlineShots),
+    [rows, inlineShots]
+  );
+  const tabShots = useMemo(
+    () => screenshotsForUrls(inlineShots, rows.map((row) => row.url)),
+    [inlineShots, rows]
+  );
+
+  const pager = usePagination(uncaptured, 20);
 
   if (!projectId) return null;
 
@@ -96,7 +106,7 @@ export const CloudTab: React.FC<CloudTabProps> = ({ projectId }) => {
             Cloud Services &amp; Buckets
           </span>
           <span className="text-[10px] font-mono text-slate-500">
-            {rows.length} resource(s)
+            {uncaptured.length} uncaptured / {rows.length} resource(s)
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -130,12 +140,16 @@ export const CloudTab: React.FC<CloudTabProps> = ({ projectId }) => {
         </div>
       )}
 
-      <div className="px-4 pb-3">
+      <div className="px-4 pb-3 space-y-3">
         <ScreenshotCapturePanel
           projectId={projectId}
-          urls={rows.map((row) => row.url).filter(Boolean)}
+          urls={uncaptured.map((row) => row.url).filter(Boolean)}
           title="Screenshot cloud URLs"
-          onCaptured={setInlineShots}
+          onCaptured={handleCapturedShots}
+        />
+        <CapturedScreenshotGallery
+          items={tabShots}
+          title="Captured cloud-URL screenshots"
         />
       </div>
 
@@ -152,13 +166,13 @@ export const CloudTab: React.FC<CloudTabProps> = ({ projectId }) => {
             </tr>
           </thead>
           <tbody>
-            {loading && rows.length === 0 ? (
+            {loading && uncaptured.length === 0 ? (
               <tr>
                 <td colSpan={6} className="p-8 text-center text-slate-500 uppercase tracking-widest font-mono text-[10px]">
                   Loading cloud resources...
                 </td>
               </tr>
-            ) : rows.length === 0 ? (
+            ) : uncaptured.length === 0 ? (
               <tr>
                 <td colSpan={6} className="p-8 text-center text-slate-500 font-mono text-[10px]">
                   <div className="uppercase tracking-widest">No cloud resources detected yet</div>
@@ -178,10 +192,6 @@ export const CloudTab: React.FC<CloudTabProps> = ({ projectId }) => {
                   className={`border-b border-dark-border/50 hover:bg-dark-hover/30 font-mono text-[11px] ${rowMarkClass(mark)}`}
                 >
                   <td className="p-3 break-all max-w-md">
-                    <InlineScreenshot
-                      shot={findScreenshotForUrl(inlineShots, row.url)}
-                      className="mb-1"
-                    />
                     <a
                       href={row.url}
                       target="_blank"

@@ -6,9 +6,9 @@ import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
 import {
   ScreenshotCapturePanel,
-  InlineScreenshot,
-  findScreenshotForUrl,
-  type ScreenshotItem,
+  CapturedScreenshotGallery,
+  useInlineScreenshots,
+  screenshotsForUrls,
 } from "../Common/ScreenshotCapturePanel";
 
 export interface NucleiFindingRecord {
@@ -75,7 +75,16 @@ export const NucleiTab: React.FC<NucleiTabProps> = ({
   initialSeverityFilter = null,
 }) => {
   const { getMark, setMark } = useRowMarks(projectId);
-  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
+  const { items: inlineShots, addCaptured: handleCapturedShots } = useInlineScreenshots(projectId);
+
+  const tabShots = useMemo(
+    () =>
+      screenshotsForUrls(
+        inlineShots,
+        findings.map((f) => f.matched_url || f.endpoint || "")
+      ),
+    [inlineShots, findings]
+  );
   const [search, setSearch] = useState("");
   const [filterSeverity, setFilterSeverity] = useState("all");
   const [filterHost, setFilterHost] = useState("all");
@@ -330,12 +339,16 @@ export const NucleiTab: React.FC<NucleiTabProps> = ({
       </div>
 
       {/* Grid Table */}
-      <div className="px-4 pb-3">
+      <div className="px-4 pb-3 space-y-3">
         <ScreenshotCapturePanel
           projectId={projectId}
           urls={filtered.map((finding) => finding.matched_url || finding.endpoint || "").filter(Boolean)}
           title="Screenshot finding URLs"
-          onCaptured={setInlineShots}
+          onCaptured={handleCapturedShots}
+        />
+        <CapturedScreenshotGallery
+          items={tabShots}
+          title="Captured finding screenshots"
         />
       </div>
 
@@ -414,10 +427,6 @@ export const NucleiTab: React.FC<NucleiTabProps> = ({
                         </div>
                       </td>
                       <td className="p-4 max-w-xs text-slate-300" title={f.matched_url || f.endpoint || ""}>
-                        <InlineScreenshot
-                          shot={findScreenshotForUrl(inlineShots, f.matched_url || f.endpoint || "")}
-                          className="mb-1"
-                        />
                         {f.matched_url || f.endpoint ? (
                           <a
                             href={f.matched_url || f.endpoint}

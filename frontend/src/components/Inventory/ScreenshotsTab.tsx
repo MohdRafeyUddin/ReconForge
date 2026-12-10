@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { createPortal } from "react-dom";
 import { Camera, RefreshCw, X, AlertCircle, Search } from "lucide-react";
 import { apiCall, API_BASE_URL } from "../../services/api";
+import { openScreenshotLightbox } from "../Common/ScreenshotCapturePanel";
 import { Pagination, usePagination } from "../Common/Pagination";
 import { HighlightText } from "../Common/HighlightText";
 import { classifyCloudHost } from "../../utils/cloud";
@@ -54,8 +54,6 @@ export const ScreenshotsTab: React.FC<ScreenshotsTabProps> = ({
   const [items, setItems] = useState<ScreenshotItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [fullImage, setFullImage] = useState<ScreenshotItem | null>(null);
-  const [imageError, setImageError] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [search, setSearch] = useState("");
   const { getMark, setMark } = useRowMarks(projectId);
@@ -140,12 +138,10 @@ export const ScreenshotsTab: React.FC<ScreenshotsTabProps> = ({
         className={`w-64 shrink-0 snap-start bg-dark-bg border border-dark-border rounded-lg overflow-hidden ${rowMarkClass(mark)}`}
       >
         <button
-          onClick={() => {
-            setImageError(false);
-            setFullImage(item);
-          }}
+          type="button"
+          onClick={() => openScreenshotLightbox(item)}
           className="block w-full bg-black/30 cursor-zoom-in"
-          title="Open full size"
+          title="Zoom screenshot"
         >
           <img
             src={`${origin}${item.image_url}`}
@@ -305,78 +301,6 @@ export const ScreenshotsTab: React.FC<ScreenshotsTabProps> = ({
         />
       )}
 
-      {fullImage &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[100] bg-black/90 p-4 overflow-y-auto"
-            onClick={() => setFullImage(null)}
-          >
-            <div
-              className="min-h-full flex flex-col items-center justify-center gap-3"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="w-full max-w-6xl flex items-center justify-between gap-3 p-2 bg-dark-card border border-dark-border rounded-t-lg">
-                <div className="min-w-0">
-                  {fullImage.url ? (
-                    <a
-                      href={fullImage.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-xs font-mono text-cyber-accent hover:underline break-all"
-                      title="Open captured page"
-                    >
-                      <HighlightText text={fullImage.url} highlight={search} /> ↗
-                    </a>
-                  ) : (
-                    <span className="text-xs font-mono text-slate-300">Screenshot</span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <a
-                    href={`${origin}${fullImage.image_url}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-2 py-1 rounded border border-dark-border bg-dark-input text-slate-300 hover:text-white text-[10px] font-mono"
-                    title="Open screenshot image"
-                  >
-                    Open image
-                  </a>
-                  <button
-                    onClick={() => setFullImage(null)}
-                    className="p-1.5 rounded border border-dark-border bg-dark-input text-slate-300 hover:text-white cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-              <div className="w-full max-w-6xl bg-black/60 border border-t-0 border-dark-border rounded-b-lg flex items-center justify-center min-h-[40vh] p-2">
-                {imageError ? (
-                  <div className="p-6 text-center text-xs font-mono text-rose-300 space-y-2">
-                    <div>Unable to render this screenshot.</div>
-                    <a
-                      href={`${origin}${fullImage.image_url}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-cyber-accent underline"
-                    >
-                      Open image in a new tab
-                    </a>
-                  </div>
-                ) : (
-                  <img
-                    key={fullImage.image_url}
-                    src={`${origin}${fullImage.image_url}`}
-                    alt={`Screenshot of ${fullImage.host}`}
-                    className="block max-w-full max-h-[80vh] w-auto h-auto object-contain"
-                    onError={() => setImageError(true)}
-                  />
-                )}
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
     </div>
   );
 };

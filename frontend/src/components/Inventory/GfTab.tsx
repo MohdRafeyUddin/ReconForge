@@ -7,9 +7,10 @@ import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
 import {
   ScreenshotCapturePanel,
-  InlineScreenshot,
-  findScreenshotForUrl,
-  type ScreenshotItem,
+  useInlineScreenshots,
+  screenshotsForUrls,
+  excludeCapturedUrls,
+  CapturedScreenshotGallery,
 } from "../Common/ScreenshotCapturePanel";
 
 export interface GfUrlRecord {
@@ -63,7 +64,7 @@ const categoryColor = (cat: string) =>
 
 export const GfTab: React.FC<GfTabProps> = ({ records, projectId, projectName = "project" }) => {
   const { getMark, setMark } = useRowMarks(projectId);
-  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
+  const { items: inlineShots, addCaptured: handleCapturedShots } = useInlineScreenshots(projectId);
   const [search, setSearch] = useState("");
   const [filterCat, setFilterCat] = useState("all");
   const [showExport, setShowExport] = useState(false);
@@ -89,8 +90,18 @@ export const GfTab: React.FC<GfTabProps> = ({ records, projectId, projectName = 
     });
   }, [records, search, filterCat]);
 
+  // Screenshotted URLs move to the inline gallery above, not the URL list.
+  const uncaptured = useMemo(
+    () => excludeCapturedUrls(filtered, (r) => r.url, inlineShots),
+    [filtered, inlineShots]
+  );
+  const tabShots = useMemo(
+    () => screenshotsForUrls(inlineShots, records.map((r) => r.url)),
+    [inlineShots, records]
+  );
+
   const { page, setPage, pageSize, setPageSize, pageItems, total } =
-    usePagination(filtered, 20, `${search}|${filterCat}`);
+    usePagination(uncaptured, 20, `${search}|${filterCat}`);
 
   // Group by category for display
   const grouped = useMemo(() => {
@@ -161,12 +172,16 @@ export const GfTab: React.FC<GfTabProps> = ({ records, projectId, projectName = 
         </div>
       </div>
 
-      <div className="px-4 pt-4">
+      <div className="px-4 pt-4 space-y-3">
         <ScreenshotCapturePanel
           projectId={projectId}
-          urls={filtered.map((r) => r.url)}
+          urls={uncaptured.map((r) => r.url)}
           title="Screenshot GF URLs"
-          onCaptured={setInlineShots}
+          onCaptured={handleCapturedShots}
+        />
+        <CapturedScreenshotGallery
+          items={tabShots}
+          title="Captured GF URL screenshots"
         />
       </div>
 
@@ -174,7 +189,11 @@ export const GfTab: React.FC<GfTabProps> = ({ records, projectId, projectName = 
       <div className="p-4 space-y-4">
         {Object.keys(grouped).length === 0 ? (
           <div className="text-center text-slate-500 uppercase tracking-widest font-mono py-8 text-xs">
-            {records.length === 0 ? "No GF data — run a scan with GF enabled" : "No results match current filter"}
+            {records.length === 0
+              ? "No GF data — run a scan with GF enabled"
+              : uncaptured.length === 0 && filtered.length > 0
+                ? "All matching URLs have screenshots — they were moved to the inline screenshots gallery above"
+                : "No results match current filter"}
           </div>
         ) : (
           Object.entries(grouped)
@@ -214,7 +233,6 @@ export const GfTab: React.FC<GfTabProps> = ({ records, projectId, projectName = 
                         return (
                           <div key={idx} className={`px-4 py-2 font-mono text-[11px] text-slate-300 break-all hover:bg-dark-hover/20 transition-colors border-b border-dark-border/40 last:border-0 select-all flex items-center justify-between gap-2 ${rowMarkClass(mark)}`}>
                             <div className="flex items-center gap-2 min-w-0">
-                              <InlineScreenshot shot={findScreenshotForUrl(inlineShots, url)} />
                               <a href={url} target="_blank" rel="noopener noreferrer" className="hover:text-cyber-accent hover:underline truncate">
                                 <HighlightText text={url} highlight={search} />
                               </a>

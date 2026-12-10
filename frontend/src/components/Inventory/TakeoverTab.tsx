@@ -6,9 +6,9 @@ import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
 import {
   ScreenshotCapturePanel,
-  InlineScreenshot,
-  findScreenshotForUrl,
-  type ScreenshotItem,
+  CapturedScreenshotGallery,
+  useInlineScreenshots,
+  screenshotsForUrls,
 } from "../Common/ScreenshotCapturePanel";
 
 export interface TakeoverRecord {
@@ -48,10 +48,19 @@ const download = (content: string, filename: string) => {
 
 export const TakeoverTab: React.FC<TakeoverTabProps> = ({ records, projectName = "project", projectId }) => {
   const { getMark, setMark } = useRowMarks(projectId);
-  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
+  const { items: inlineShots, addCaptured: handleCapturedShots } = useInlineScreenshots(projectId);
   const [search, setSearch] = useState("");
   const [filterStatus, setFilterStatus] = useState("all");
   const [showExport, setShowExport] = useState(false);
+
+  const tabShots = useMemo(
+    () =>
+      screenshotsForUrls(
+        inlineShots,
+        records.map((r) => `https://${r.subdomain}`)
+      ),
+    [inlineShots, records]
+  );
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase().trim();
@@ -126,12 +135,16 @@ export const TakeoverTab: React.FC<TakeoverTabProps> = ({ records, projectName =
           </div>
         </div>
       </div>
-      <div className="px-4 pb-3">
+      <div className="px-4 pb-3 space-y-3">
         <ScreenshotCapturePanel
           projectId={projectId}
           urls={filtered.map((r) => `https://${r.subdomain}`)}
           title="Screenshot takeover hosts"
-          onCaptured={setInlineShots}
+          onCaptured={handleCapturedShots}
+        />
+        <CapturedScreenshotGallery
+          items={tabShots}
+          title="Captured takeover screenshots"
         />
       </div>
 
@@ -165,10 +178,6 @@ export const TakeoverTab: React.FC<TakeoverTabProps> = ({ records, projectName =
               return (
                 <tr key={`${r.subdomain}-${idx}`} className={`border-b border-dark-border hover:bg-dark-hover/30 transition-colors ${r.status === "Vulnerable" ? "bg-cyber-danger/[0.03]" : ""} ${rowMarkClass(mark)}`}>
                   <td className="p-4 font-bold text-slate-200 font-mono">
-                    <InlineScreenshot
-                      shot={findScreenshotForUrl(inlineShots, `https://${r.subdomain}`)}
-                      className="mb-1"
-                    />
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <a
                         href={`https://${r.subdomain}`}

@@ -7,9 +7,10 @@ import { useRowMarks, rowMarkClass } from "../../hooks/useRowMarks";
 import { RowMarkButtons } from "../Common/RowMarkButtons";
 import {
   ScreenshotCapturePanel,
-  InlineScreenshot,
-  findScreenshotForUrl,
-  type ScreenshotItem,
+  CapturedScreenshotGallery,
+  useInlineScreenshots,
+  screenshotsForUrls,
+  excludeCapturedUrls,
 } from "../Common/ScreenshotCapturePanel";
 
 interface ApiEndpointRecord {
@@ -40,7 +41,7 @@ const TERMINAL = new Set(["completed", "failed", "stopped", "interrupted"]);
 
 export const APITab: React.FC<APITabProps> = ({ projectId }) => {
   const { getMark, setMark } = useRowMarks(projectId);
-  const [inlineShots, setInlineShots] = useState<ScreenshotItem[]>([]);
+  const { items: inlineShots, addCaptured: handleCapturedShots } = useInlineScreenshots(projectId);
   const [records, setRecords] = useState<ApiEndpointRecord[]>([]);
   const [byType, setByType] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -94,7 +95,17 @@ export const APITab: React.FC<APITabProps> = ({ projectId }) => {
     });
   }, [records, search, typeFilter]);
 
-  const pager = usePagination(filtered, 20, `${search}|${typeFilter}`);
+  // Captured endpoints move to the inline gallery above, not the URL list.
+  const uncaptured = useMemo(
+    () => excludeCapturedUrls(filtered, (record) => record.url, inlineShots),
+    [filtered, inlineShots]
+  );
+  const tabShots = useMemo(
+    () => screenshotsForUrls(inlineShots, records.map((record) => record.url)),
+    [inlineShots, records]
+  );
+
+  const pager = usePagination(uncaptured, 20, `${search}|${typeFilter}`);
 
   useEffect(() => {
     if (!job?.id || TERMINAL.has(String(job.status || ""))) {
@@ -152,7 +163,7 @@ export const APITab: React.FC<APITabProps> = ({ projectId }) => {
             API Endpoints
           </span>
           <span className="text-[10px] font-mono text-slate-500">
-            {records.length} API URL(s)
+            {uncaptured.length} uncaptured / {records.length} API URL(s)
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -213,12 +224,16 @@ export const APITab: React.FC<APITabProps> = ({ projectId }) => {
         </div>
       )}
 
-      <div className="px-4 pb-3">
+      <div className="px-4 pb-3 space-y-3">
         <ScreenshotCapturePanel
           projectId={projectId}
-          urls={filtered.map((record) => record.url)}
+          urls={uncaptured.map((record) => record.url)}
           title="Screenshot API endpoints"
-          onCaptured={setInlineShots}
+          onCaptured={handleCapturedShots}
+        />
+        <CapturedScreenshotGallery
+          items={tabShots}
+          title="Captured API endpoint screenshots"
         />
       </div>
 
@@ -241,7 +256,7 @@ export const APITab: React.FC<APITabProps> = ({ projectId }) => {
                   Loading API endpoints...
                 </td>
               </tr>
-            ) : filtered.length === 0 ? (
+            ) : uncaptured.length === 0 ? (
               <tr>
                 <td colSpan={6} className="p-8 text-center text-slate-500 font-mono text-[10px]">
                   <div className="uppercase tracking-widest">No API endpoints detected</div>
@@ -261,10 +276,6 @@ export const APITab: React.FC<APITabProps> = ({ projectId }) => {
                   className={`border-b border-dark-border/50 hover:bg-dark-hover/30 font-mono text-[11px] ${rowMarkClass(mark)}`}
                 >
                   <td className="p-3 break-all max-w-lg">
-                    <InlineScreenshot
-                      shot={findScreenshotForUrl(inlineShots, record.url)}
-                      className="mb-1"
-                    />
                     <a
                       href={record.url}
                       target="_blank"

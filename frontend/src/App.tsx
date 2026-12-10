@@ -13,6 +13,7 @@ import { ConsoleView } from "./components/JobConsole/ConsoleView";
 import { SubdomainsTab } from "./components/Subdomains/SubdomainsTab";
 import { RunHistoryTab } from "./components/RunHistory/RunHistoryTab";
 import { apiCall, getWebSocketUrl } from "./services/api";
+import { ScreenshotLightboxHost } from "./components/Common/ScreenshotCapturePanel";
 import { LayoutDashboard, Database, RefreshCw, Sparkles, Globe2, Sliders, AlertTriangle, History as HistoryIcon } from "lucide-react";
 import { ProjectSettingsModal } from "./components/ProjectSettings/ProjectSettingsModal";
 
@@ -2411,5 +2412,10 @@ const MainDashboard: React.FC = () => {
 };
 
 export default function App() {
-  return <MainDashboard />;
+  return (
+    <>
+      <MainDashboard />
+      <ScreenshotLightboxHost />
+    </>
+  );
 }

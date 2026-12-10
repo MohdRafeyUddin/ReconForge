@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Camera, Loader2, AlertCircle, CheckCircle2 } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Camera, Loader2, AlertCircle, CheckCircle2, X } from "lucide-react";
 import { apiCall, API_BASE_URL } from "../../services/api";
 
 const origin = API_BASE_URL.replace(/\/api\/v1\/?$/, "");
@@ -45,17 +46,33 @@ export function findScreenshotForUrl(
   );
 }
 
+export const SCREENSHOT_OPEN_EVENT = "reconforge:open-screenshot";
+
+export function openScreenshotLightbox(shot: ScreenshotItem): void {
+  if (!shot?.image_url) return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(SCREENSHOT_OPEN_EVENT, { detail: shot })
+    );
+  } catch {
+    // ignore
+  }
+}
+
 export const InlineScreenshot: React.FC<{
   shot?: ScreenshotItem | null;
   className?: string;
 }> = ({ shot, className = "" }) => {
   if (!shot?.image_url) return null;
   return (
-    <a
-      href={`${origin}${shot.image_url}`}
-      target="_blank"
-      rel="noopener noreferrer"
-      className={`block w-40 shrink-0 ${className}`}
+    <button
+      type="button"
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openScreenshotLightbox(shot);
+      }}
+      className={`block w-40 shrink-0 cursor-zoom-in ${className}`}
       title={shot.url || shot.host || "Screenshot"}
     >
       <img
@@ -64,7 +81,99 @@ export const InlineScreenshot: React.FC<{
         className="w-40 h-24 object-cover rounded border border-dark-border bg-black/30"
         loading="lazy"
       />
-    </a>
+    </button>
+  );
+};
+
+/**
+ * Single in-page lightbox host. Clicking any inline/gallery screenshot stores
+ * the item via a custom event; the overlay zooms it without leaving the page.
+ * Mount once (App.tsx).
+ */
+export const ScreenshotLightboxHost: React.FC = () => {
+  const [shot, setShot] = useState<ScreenshotItem | null>(null);
+  const [imageError, setImageError] = useState(false);
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (detail?.image_url) {
+        setImageError(false);
+        setShot(detail);
+      }
+    };
+    window.addEventListener(SCREENSHOT_OPEN_EVENT, handler);
+    return () => window.removeEventListener(SCREENSHOT_OPEN_EVENT, handler);
+  }, []);
+
+  useEffect(() => {
+    if (!shot) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setShot(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [shot]);
+
+  if (!shot || typeof document === "undefined") return null;
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[130] bg-black/90 p-4 flex flex-col items-center justify-center"
+      onClick={() => setShot(null)}
+    >
+      <button
+        type="button"
+        onClick={() => setShot(null)}
+        className="absolute top-4 right-4 flex items-center justify-center w-9 h-9 rounded-full bg-dark-card border border-dark-border text-slate-300 hover:text-white hover:bg-dark-hover cursor-pointer"
+        title="Close"
+        aria-label="Close screenshot"
+      >
+        <X className="w-5 h-5" />
+      </button>
+      {imageError ? (
+        <div className="p-6 text-center text-xs font-mono text-rose-300 space-y-2">
+          <div>Unable to render this screenshot.</div>
+          <a
+            href={`${origin}${shot.image_url}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-cyber-accent underline"
+            onClick={(event) => event.stopPropagation()}
+          >
+            Open image directly
+          </a>
+        </div>
+      ) : (
+        <img
+          src={`${origin}${shot.image_url}`}
+          alt={shot.url || shot.host || "Screenshot"}
+          className="max-h-[80vh] max-w-[92vw] object-contain rounded border border-dark-border bg-black/30"
+          onClick={(event) => event.stopPropagation()}
+          onError={() => setImageError(true)}
+        />
+      )}
+      <div className="mt-3 max-w-3xl text-center px-4">
+        {shot.url ? (
+          <a
+            href={shot.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-xs font-mono text-cyber-accent hover:underline break-all"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {shot.url}
+          </a>
+        ) : (
+          <span className="text-xs font-mono text-slate-300">
+            {shot.host || "captured URL"}
+          </span>
+        )}
+        <div className="text-[10px] text-slate-500 font-mono mt-1">
+          Click outside or press Esc to close
+        </div>
+      </div>
+    </div>,
+    document.body
   );
 };
 
@@ -93,11 +202,10 @@ export const CapturedScreenshotGallery: React.FC<{
             key={`${item.image_url}-${idx}`}
             className="w-44 bg-dark-card border border-dark-border rounded overflow-hidden"
           >
-            <a
-              href={`${origin}${item.image_url}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="block"
+            <button
+              type="button"
+              onClick={() => openScreenshotLightbox(item)}
+              className="block w-full cursor-zoom-in"
               title={item.url || item.host || "Screenshot"}
             >
               <img
@@ -106,7 +214,7 @@ export const CapturedScreenshotGallery: React.FC<{
                 className="w-full h-24 object-cover bg-black/30"
                 loading="lazy"
               />
-            </a>
+            </button>
             <div className="p-1.5 text-[9px] font-mono text-cyber-accent break-all leading-tight">
               {item.url || item.host || "captured URL"}
             </div>
@@ -129,8 +237,10 @@ export function useProjectScreenshots(projectId?: string) {
   const refresh = useCallback(async () => {
     if (!projectId) return;
     try {
+      // all_runs=true returns the latest screenshot per URL across every run,
+      // so previously captured URLs stay in the inline map after a new run.
       const data: any = await apiCall(
-        `/assets/project/${projectId}/screenshots`
+        `/assets/project/${projectId}/screenshots?all_runs=true&limit=2000`
       );
       setItems(
         (data?.items || []).filter((item: ScreenshotItem) => Boolean(item.image_url))
@@ -148,6 +258,88 @@ export function useProjectScreenshots(projectId?: string) {
   }, [refresh]);
 
   return { items, refresh };
+}
+
+/**
+ * Merges screenshot lists by captured URL (scheme/trailing-slash-insensitive).
+ * Incoming items win for the same URL, but URLs missing from the new batch are
+ * kept, so adding screenshots never removes the existing inline thumbnails.
+ */
+export function mergeScreenshotItems(
+  base: ScreenshotItem[],
+  incoming: ScreenshotItem[]
+): ScreenshotItem[] {
+  const merged = new Map<string, ScreenshotItem>();
+  const keyFor = (item: ScreenshotItem) =>
+    screenshotUrlKey(item.url || "") || String(item.image_url || "");
+  for (const item of base || []) {
+    if (item?.image_url) merged.set(keyFor(item), item);
+  }
+  for (const item of incoming || []) {
+    if (item?.image_url) merged.set(keyFor(item), item);
+  }
+  return Array.from(merged.values());
+}
+
+/**
+ * Returns only the screenshots whose captured URL belongs to the given tab
+ * URL set (scheme/trailing-slash-insensitive).
+ */
+export function screenshotsForUrls(
+  items: ScreenshotItem[],
+  urls: (string | undefined | null)[]
+): ScreenshotItem[] {
+  const wanted = new Set(
+    (urls || []).map((url) => screenshotUrlKey(url || "")).filter(Boolean)
+  );
+  if (wanted.size === 0) return [];
+  return (items || []).filter((item) =>
+    wanted.has(screenshotUrlKey(item.url || ""))
+  );
+}
+
+/**
+ * Drops rows whose URL already has a screenshot. The captured links move to
+ * the inline screenshots gallery instead of staying in the link list.
+ */
+export function excludeCapturedUrls<T>(
+  rows: T[],
+  getUrl: (row: T) => string | undefined | null,
+  shots: ScreenshotItem[]
+): T[] {
+  const captured = new Set(
+    (shots || []).map((item) => screenshotUrlKey(item.url || "")).filter(Boolean)
+  );
+  if (captured.size === 0) return rows;
+  return rows.filter((row) => {
+    const key = screenshotUrlKey(getUrl(row) || "");
+    return !key || !captured.has(key);
+  });
+}
+
+/**
+ * Inline screenshot state shared by every asset tab: seeds from all
+ * screenshots already stored for the project, then merges newly captured
+ * shots in without dropping what was already shown.
+ */
+export function useInlineScreenshots(projectId?: string) {
+  const { items: projectShots } = useProjectScreenshots(projectId);
+  const [capturedThisSession, setCapturedThisSession] = useState<ScreenshotItem[]>([]);
+
+  useEffect(() => {
+    setCapturedThisSession([]);
+  }, [projectId]);
+
+  const addCaptured = useCallback((items: ScreenshotItem[]) => {
+    setCapturedThisSession((prev) => mergeScreenshotItems(prev, items));
+  }, []);
+
+  const items = useMemo(
+    () => mergeScreenshotItems(projectShots, capturedThisSession),
+    [projectShots, capturedThisSession]
+  );
+
+  return { items, addCaptured };
 }
 
 interface ScreenshotCapturePanelProps {
@@ -175,11 +367,14 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
-  const [results, setResults] = useState<ScreenshotItem[]>([]);
   const [capturedKeys, setCapturedKeys] = useState<Set<string>>(new Set());
   const cancelled = useRef(false);
 
   useEffect(() => {
+    // StrictMode double-invokes effects (mount → cleanup → mount); reset the
+    // flag on mount so the re-mounted effect does not leave every capture
+    // permanently "cancelled" (which would skip polling and inline updates).
+    cancelled.current = false;
     return () => {
       cancelled.current = true;
     };
@@ -250,7 +445,6 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
     }
     setBusy(true);
     setError("");
-    setResults([]);
     setStatus(`Screenshotting the first ${targets.length} URL(s)...`);
     try {
       const timeCap = Math.max(300, Math.min(3600, targets.length * 15));
@@ -327,7 +521,6 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
         items = await fetchCaptured();
       }
 
-      setResults(items);
       onCaptured?.(items);
       setCapturedKeys((prev) => {
         const next = new Set(prev);
@@ -344,7 +537,7 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
       await refreshCapturedKeys();
       if (items.length > 0) {
         setStatus(
-          `Captured ${items.length} screenshot(s) from the first ${targets.length} URL(s). They are shown inline in this tab and also in the global Screenshots tab.`
+          `Captured ${items.length} screenshot(s) from the first ${targets.length} URL(s). They were added to the inline screenshots gallery above and removed from the links list.`
         );
       } else if (String(job?.status || "") === "failed") {
         setError(`Screenshot run failed; no images were captured for the first ${targets.length} URL(s).`);
@@ -428,30 +621,6 @@ export const ScreenshotCapturePanel: React.FC<ScreenshotCapturePanelProps> = ({
         </div>
       )}
 
-      {results.length > 0 && (
-        <div className="flex flex-wrap gap-2 max-h-72 overflow-y-auto pt-1">
-          {results.map((item, idx) => (
-            <a
-              key={`${item.image_url}-${idx}`}
-              href={`${origin}${item.image_url}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-44 shrink-0 bg-dark-card border border-dark-border rounded overflow-hidden hover:border-cyber-accent/50 transition-colors"
-              title={item.url || item.host || "Screenshot"}
-            >
-              <img
-                src={`${origin}${item.image_url}`}
-                alt={item.url || item.host || "Screenshot"}
-                className="w-full h-24 object-cover bg-black/30"
-                loading="lazy"
-              />
-              <div className="p-1.5 text-[9px] font-mono text-cyber-accent break-all leading-tight">
-                {item.url || item.host || "captured URL"}
-              </div>
-            </a>
-          ))}
-        </div>
-      )}
     </div>
   );
 };
