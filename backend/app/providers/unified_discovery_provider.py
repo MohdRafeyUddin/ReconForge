@@ -87,6 +87,7 @@ from app.providers.ffuf_provider import FfufProvider
 from app.providers.api_surface_provider import ApiSurfaceProvider
 from app.providers.param_discovery_provider import ParamDiscoveryProvider
 from app.providers.waymore_provider import WaymoreProvider
+from app.providers.historical_fallback_provider import HistoricalFallbackProvider
 from app.providers.url_merge import select_screenshot_targets
 from app.providers.crtsh_provider import CrtshProvider
 from app.providers.certspotter_provider import CertspotterProvider
@@ -181,6 +182,34 @@ def detect_target_type(input_str: str) -> str:
     return "DOMAIN"
 
 
+def resolve_target_type(seed: str, stored_target_type: Optional[str] = None) -> str:
+    """Resolve the effective target type for a scan.
+
+    Seeds are normalized (scheme stripped) before detection, which would turn
+    an exact-host URL seed such as "https://www.example.com" back into a
+    DOMAIN and trigger passive subdomain discovery for "www.example.com".
+    The project stores the type detected from the raw seed, so prefer a stored
+    URL type to keep the pipeline consistent with the UI: an explicit URL seed
+    becomes a single-host scan that starts at HTTP probing.
+    """
+    stored = str(stored_target_type or "").strip().upper()
+    if stored == "URL":
+        return "URL"
+    return detect_target_type(seed)
+
+
+def looks_like_js_url(url: str) -> bool:
+    """True for absolute http(s) URLs that point directly at a JS file."""
+    try:
+        parsed = urlparse(str(url or ""))
+    except Exception:
+        return False
+    if (parsed.scheme or "").lower() not in ("http", "https"):
+        return False
+    path = (parsed.path or "").lower()
+    return path.endswith(".js") or path.endswith(".mjs")
+
+
 # ---------------------------------------------------------------------------
 # Checkpoint / resume support
 # ---------------------------------------------------------------------------
@@ -219,6 +248,7 @@ RESUME_STATE_KEYS: Tuple[str, ...] = (
     "katana_urls_discovered",
     "all_gau_urls",
     "all_waymore_urls",
+    "all_fallback_urls",
     "all_js_files",
     "all_linkfinder_urls",
     "js_endpoint_parents",
@@ -468,9 +498,12 @@ class UnifiedDiscoveryProvider(BaseProvider):
             normalized_seeds = [s.strip().lstrip("*.").strip() for s in seed_domains if s.strip()]
         seed_domains = normalized_seeds
 
-        # Target Detection
+        # Target Detection. Honor the project's stored type so an explicit
+        # URL seed stays a single-host scan after seed normalization.
         seed = seed_domains[0] if seed_domains else ""
-        target_type = detect_target_type(seed)
+        target_type = resolve_target_type(
+            seed, (project_config or {}).get("target_type")
+        )
         is_localhost = seed.strip().lower() == "localhost"
         is_new_path = target_type in ("URL", "IP", "HOST_PORT") or is_localhost
 
@@ -1642,6 +1675,7 @@ class UnifiedDiscoveryProvider(BaseProvider):
         all_katana_urls: List[str] = []
         all_gau_urls: List[str] = []
         all_waymore_urls: List[str] = []
+        all_fallback_urls: List[str] = []
         all_js_files: List[str] = []
         katana_hosts_scanned = 0
         katana_urls_discovered = 0
@@ -1679,6 +1713,7 @@ class UnifiedDiscoveryProvider(BaseProvider):
             all_katana_urls = list(restored("all_katana_urls", []))
             all_gau_urls = list(restored("all_gau_urls", []))
             all_waymore_urls = list(restored("all_waymore_urls", []))
+            all_fallback_urls = list(restored("all_fallback_urls", []))
             all_js_files = list(restored("all_js_files", []))
             katana_hosts_scanned = int(restored("katana_hosts_scanned", 0) or 0)
             katana_urls_discovered = int(restored("katana_urls_discovered", 0) or 0)
@@ -1846,6 +1881,34 @@ class UnifiedDiscoveryProvider(BaseProvider):
             yield event
 
         await asyncio.gather(*tasks, return_exceptions=True)
+
+        # Historical URL fallback: when the archive sources return nothing
+        # (common on hardened hosts or when archive APIs are unreachable),
+        # collect URLs from urlscan.io / Common Crawl so the rest of the URL
+        # pipeline (merge, Uro, screenshots, Historical URLs) still has input.
+        if (
+            not crawlers_completed
+            and unique_live_hosts
+            and not all_gau_urls
+            and not all_waymore_urls
+        ):
+            fallback_provider = HistoricalFallbackProvider()
+            try:
+                async for ev in fallback_provider.discover(
+                    unique_live_hosts, scope=scope_config
+                ):
+                    if ev.get("type") == "url_event":
+                        fallback_url = (ev.get("data") or {}).get("url")
+                        if fallback_url and fallback_url not in all_fallback_urls:
+                            all_fallback_urls.append(fallback_url)
+                    yield ev
+            except Exception as fallback_exc:
+                logger.error("[-] Historical URL fallback failed: %s", fallback_exc)
+                yield {
+                    "type": "log",
+                    "message": f"[-] Historical URL fallback failed: {fallback_exc} (non-fatal)",
+                }
+
         if crawlers_executed:
             yield timing("crawlers", crawlers_started)
 
@@ -1871,11 +1934,58 @@ class UnifiedDiscoveryProvider(BaseProvider):
         linkfinder_endpoints = 0
         js_analysis_started = time.monotonic()
 
+        # Promote JavaScript URLs discovered by historical/fallback sources so
+        # archived JS is hashed, analysed (jsluice/LinkFinder) and listed in
+        # the JS Files tab even when the live crawl finds nothing.
+        promoted_js_urls: List[str] = []
+        for source_urls in (
+            all_katana_urls,
+            all_gau_urls,
+            all_waymore_urls,
+            all_fallback_urls,
+        ):
+            for candidate in source_urls:
+                if looks_like_js_url(candidate):
+                    promoted_js_urls.append(candidate)
+        if promoted_js_urls:
+            unique_promoted_count = len(set(promoted_js_urls))
+            all_js_files.extend(promoted_js_urls)
+            yield {
+                "type": "log",
+                "message": (
+                    f"[+] Promoting {unique_promoted_count} JS URL(s) from "
+                    "crawl/archive sources into JS analysis and the JS Files tab."
+                ),
+            }
+
         # Deduplicate and scope-filter JavaScript URLs before analysis.
         all_js_files = list(dict.fromkeys(u.strip() for u in all_js_files if u and u.strip()))
         all_js_files, scope_ev_js = check_and_filter_scope(all_js_files, "Phase 6B: JS Analysis")
         for ev in scope_ev_js:
             yield ev
+
+        promoted_set = set(promoted_js_urls)
+        promoted_js_emitted = 0
+        for js_url in all_js_files:
+            if js_url in promoted_set:
+                yield {
+                    "type": "js_event",
+                    "data": {
+                        "url": js_url,
+                        "host": (urlparse(js_url).hostname or ""),
+                        "source": "historical",
+                        "kind": "js",
+                    },
+                }
+                promoted_js_emitted += 1
+        if promoted_js_emitted:
+            yield {
+                "type": "log",
+                "message": (
+                    f"[+] Added {promoted_js_emitted} archived JS URL(s) to the "
+                    "JS Files inventory."
+                ),
+            }
 
         js_analysis_executed = bool(all_js_files) and bool(
             (phase8_cfg.get("js_analysis") or {}).get("enabled", True)
@@ -1983,6 +2093,7 @@ class UnifiedDiscoveryProvider(BaseProvider):
             scan_mode=scan_mode,
             per_host_cap=(project_config or {}).get("per_host_url_cap"),
             waymore_urls=all_waymore_urls,
+            fallback_urls=all_fallback_urls,
             ffuf_urls=all_ffuf_urls,
             api_spec_urls=all_api_spec_urls,
         )
@@ -2062,7 +2173,11 @@ class UnifiedDiscoveryProvider(BaseProvider):
         # ================================================================
         # HISTORICAL URL PROBING (HTTPX -mc 200,301,302,401,403)
         # ================================================================
-        all_historical_raw = set(all_gau_urls) | set(all_waymore_urls)
+        all_historical_raw = (
+            set(all_gau_urls)
+            | set(all_waymore_urls)
+            | set(all_fallback_urls)
+        )
         live_crawled_raw = set(all_katana_urls) | set(all_ffuf_urls) | set(all_api_spec_urls) | set(all_linkfinder_urls)
         historical_to_probe = [] if url_merge_completed else [
             u for u in uro_normalised_urls if u in all_historical_raw and u not in live_crawled_raw
@@ -2257,11 +2372,27 @@ class UnifiedDiscoveryProvider(BaseProvider):
             screenshot_roots = list(dict.fromkeys(
                 [*unique_live_urls, *cloud_screenshot_urls]
             ))
+            effective_max_per_host = screenshot_max_per_host
+            if all_fallback_urls and len(unique_live_hosts) <= 2:
+                # A single-host fallback run collects many archived URLs; let
+                # them reach the screenshot phase instead of the default cap.
+                effective_max_per_host = max(
+                    screenshot_max_per_host,
+                    min(25, max(0, screenshot_max_urls - len(screenshot_roots))),
+                )
+                if effective_max_per_host > screenshot_max_per_host:
+                    yield {
+                        "type": "log",
+                        "message": (
+                            "[*] Fallback URLs present: raising screenshot "
+                            f"extras per host to {effective_max_per_host}."
+                        ),
+                    }
             screenshot_targets = select_screenshot_targets(
                 screenshot_roots,
                 uro_normalised_urls,
                 max_urls=screenshot_max_urls,
-                max_per_host_extras=screenshot_max_per_host,
+                max_per_host_extras=effective_max_per_host,
             )
             screenshot_targets, scope_ev_shot = check_and_filter_scope(
                 screenshot_targets, "Phase 7D: Screenshots"
@@ -3142,6 +3273,7 @@ class UnifiedDiscoveryProvider(BaseProvider):
             f"    Katana URLs        : {katana_urls_discovered} (crawled {katana_hosts_scanned} hosts)\n"
             f"    GAU Historical URLs: {len(all_gau_urls)}\n"
             f"    Waymore Hist. URLs : {len(all_waymore_urls)}\n"
+            f"    Fallback Hist. URLs: {len(all_fallback_urls)}\n"
             f"    SubJS JS Files     : {len(all_js_files)}\n"
             f"    JS Analysis Endpts : {js_analysis_endpoints} (files hashed: {len(js_analysis_files)})\n"
             f"    Secret Candidates  : {secrets_found}\n"
@@ -3181,6 +3313,7 @@ class UnifiedDiscoveryProvider(BaseProvider):
             "katana_urls_discovered":      katana_urls_discovered,
             "historical_urls":             len(all_gau_urls),
             "waymore_urls":                len(all_waymore_urls),
+            "historical_fallback_urls":    len(all_fallback_urls),
             "js_files":                    len(all_js_files),
             "js_files_hashed":             len(js_analysis_files),
             "js_analysis_endpoints":       js_analysis_endpoints,

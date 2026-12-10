@@ -389,6 +389,7 @@ async def run_discovery_job(
             "port_range": project.get("port_range") if project else None,
             "response_body_max_kb": project.get("response_body_max_kb", 500) if project else 500,
             "scan_profile": project.get("scan_profile", "recon") if project else "recon",
+            "target_type": project.get("target_type") if project else None,
             "assume_tools_installed": project.get("assume_tools_installed") if project else None,
             "wordlists": project.get("wordlists") if project else None,
             "per_host_url_cap": project.get("per_host_url_cap") if project else None,
@@ -855,6 +856,7 @@ async def run_discovery_job(
                         source = url_data.get("source", "uro")
                         if source in (
                             "gau", "linkfinder", "merged", "katana", "waymore",
+                            "wayback", "urlscan", "commoncrawl", "fallback",
                             "api_spec", "param_discovery", "js_analysis", "jsluice", "xnlinkfinder",
                         ):
                             existing = await db.assets.find_one({
